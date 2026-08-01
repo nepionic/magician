@@ -1,0 +1,47 @@
+using Nepionic_Magician.Api;
+using Nepionic_Magician.Dtos;
+using Nepionic_Magician.Http;
+using Nepionic_Magician.Options;
+using Nepionic_Magician.Services;
+
+namespace Nepionic_Magician.Handlers
+{
+    internal static class DebuggerHandlers
+    {
+        private const string Base = ServerOptions.ApiPrefix + "/debugger";
+
+        public static void Register(Router router, TcDebuggerService debugger)
+        {
+            router.Register("GET", Base, async ctx =>
+            {
+                DebuggerStatusResponse result = await debugger.GetStatusAsync();
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/action", async ctx =>
+            {
+                string action = ctx.Query("action");
+                string result = await debugger.TryDebugActionAsync(action);
+                return ApiResult.Ok(new { action, result });
+            });
+
+            router.Register("GET", Base + "/open-document", async ctx =>
+            {
+                string path = ctx.Query("path");
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    throw new ApiException("Query parameter 'path' is required.", "PATH_REQUIRED");
+                }
+
+                OpenDocumentDiagnosticResponse result = await debugger.OpenDocumentDiagnosticAsync(path);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/open-document/assembly", async ctx =>
+            {
+                AssemblyInfoResponse result = await debugger.GetOpenDocumentAssemblyInfoAsync();
+                return ApiResult.Ok(result);
+            });
+        }
+    }
+}

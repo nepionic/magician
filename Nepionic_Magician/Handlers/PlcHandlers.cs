@@ -1,0 +1,147 @@
+using Nepionic_Magician.Api;
+using Nepionic_Magician.Dtos;
+using Nepionic_Magician.Http;
+using Nepionic_Magician.Options;
+using Nepionic_Magician.Services;
+
+namespace Nepionic_Magician.Handlers
+{
+    /// <summary>
+    /// Every route here operates on one specific PLC project inside the solution, addressed by name
+    /// as a path segment (/solution/projects/plc/{plcName}/...) rather than the old flat /plc/* +
+    /// optional plcProjectPath query-string escape hatch - a solution can contain more than one PLC
+    /// project (and, longer-term, non-PLC project types like Safety/NC), so the resource hierarchy
+    /// now mirrors that instead of assuming a single implicit PLC project.
+    /// </summary>
+    internal static class PlcHandlers
+    {
+        private const string Base = ServerOptions.ApiPrefix + "/solution/projects/plc";
+
+        public static void Register(Router router, TcPlcService plc, TcPlcCodeService code)
+        {
+            router.Register("POST", Base + "/{plcName}/session", async ctx =>
+            {
+                PlcLoginRequest req = ctx.ReadBody<PlcLoginRequest>();
+                PlcLoginResponse result = await plc.LoginAsync(ctx.RouteParams["plcName"], req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("DELETE", Base + "/{plcName}/session", async ctx =>
+            {
+                PlcLogoutResponse result = await plc.LogoutAsync(ctx.RouteParams["plcName"]);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/state", async ctx =>
+            {
+                PlcStateResponse result = await plc.GetStateAsync(ctx.RouteParams["plcName"]);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/state", async ctx =>
+            {
+                SetPlcStateRequest req = ctx.ReadBody<SetPlcStateRequest>();
+                SetPlcStateResponse result = await plc.SetStateAsync(ctx.RouteParams["plcName"], req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/build", async ctx =>
+            {
+                BuildRequest req = ctx.ReadBody<BuildRequest>();
+                BuildResponse result = await plc.BuildAsync(ctx.RouteParams["plcName"], req);
+                return result.Errors == 0
+                    ? ApiResult.Ok(result)
+                    : ApiResult.Fail($"Build failed with {result.Errors} error(s).", "BUILD_FAILED", result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/libraries", async ctx =>
+            {
+                AddLibraryReferenceRequest req = ctx.ReadBody<AddLibraryReferenceRequest>();
+                AddLibraryReferenceResponse result = await code.AddLibraryReferenceAsync(ctx.RouteParams["plcName"], req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/xml", async ctx =>
+            {
+                string xml = await code.GetProjectRawXmlAsync(ctx.RouteParams["plcName"]);
+                return ApiResult.Ok(new { xml });
+            });
+
+            router.Register("GET", Base + "/{plcName}/metadata", async ctx =>
+            {
+                PlcProjectMetadataResponse result = await code.GetProjectMetadataAsync(ctx.RouteParams["plcName"]);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/metadata", async ctx =>
+            {
+                SetPlcProjectMetadataRequest req = ctx.ReadBody<SetPlcProjectMetadataRequest>();
+                SetPlcProjectMetadataResponse result = await code.SetProjectMetadataAsync(ctx.RouteParams["plcName"], req);
+                return ApiResult.Ok(result);
+            });
+
+            // --- POUs ---
+
+            router.Register("POST", Base + "/{plcName}/pous", async ctx =>
+            {
+                CreatePouResponse result = await code.CreatePouAsync(ctx.RouteParams["plcName"], ctx.ReadBody<CreatePouRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/pous/{name}", async ctx =>
+            {
+                PouCodeResponse result = await code.GetPouCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"]);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/pous/{name}", async ctx =>
+            {
+                SetPouCodeRequest req = ctx.ReadBody<SetPouCodeRequest>();
+                SetPouCodeResponse result = await code.SetPouCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], req);
+                return ApiResult.Ok(result);
+            });
+
+            // --- GVLs ---
+
+            router.Register("POST", Base + "/{plcName}/gvls", async ctx =>
+            {
+                CreateGvlResponse result = await code.CreateGvlAsync(ctx.RouteParams["plcName"], ctx.ReadBody<CreateGvlRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/gvls/{name}", async ctx =>
+            {
+                GvlCodeResponse result = await code.GetGvlCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"]);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/gvls/{name}", async ctx =>
+            {
+                SetGvlCodeRequest req = ctx.ReadBody<SetGvlCodeRequest>();
+                SetGvlCodeResponse result = await code.SetGvlCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], req);
+                return ApiResult.Ok(result);
+            });
+
+            // --- DUTs ---
+
+            router.Register("POST", Base + "/{plcName}/duts", async ctx =>
+            {
+                CreateDutResponse result = await code.CreateDutAsync(ctx.RouteParams["plcName"], ctx.ReadBody<CreateDutRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/duts/{name}", async ctx =>
+            {
+                DutCodeResponse result = await code.GetDutCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"]);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/duts/{name}", async ctx =>
+            {
+                SetDutCodeRequest req = ctx.ReadBody<SetDutCodeRequest>();
+                SetDutCodeResponse result = await code.SetDutCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], req);
+                return ApiResult.Ok(result);
+            });
+        }
+    }
+}

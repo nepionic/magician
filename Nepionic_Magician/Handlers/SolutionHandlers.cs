@@ -1,0 +1,126 @@
+using System.Collections.Generic;
+using Nepionic_Magician.Api;
+using Nepionic_Magician.Dtos;
+using Nepionic_Magician.Http;
+using Nepionic_Magician.Options;
+using Nepionic_Magician.Services;
+
+namespace Nepionic_Magician.Handlers
+{
+    internal static class SolutionHandlers
+    {
+        private const string Base = ServerOptions.ApiPrefix + "/solution";
+
+        public static void Register(Router router, TcSysManagerService sysManager, TcAdsService ads, TcProjectService project)
+        {
+            router.Register("POST", Base, async ctx =>
+            {
+                CreateSolutionRequest req = ctx.ReadBody<CreateSolutionRequest>();
+                if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.Path))
+                {
+                    throw new ApiException("Body fields 'name' and 'path' are required.", "NAME_REQUIRED");
+                }
+
+                CreateSolutionResponse result = await project.CreateSolutionAsync(req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base, async ctx =>
+            {
+                SystemStatusResponse status = await sysManager.GetStatusAsync();
+                return ApiResult.Ok(status);
+            });
+
+            router.Register("GET", Base + "/tree", async ctx =>
+            {
+                string path = ctx.Query("path");
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    throw new ApiException("Query parameter 'path' is required.", "PATH_REQUIRED");
+                }
+
+                int depth = 2;
+                string depthParam = ctx.Query("depth");
+                if (!string.IsNullOrWhiteSpace(depthParam) && int.TryParse(depthParam, out int parsedDepth))
+                {
+                    depth = parsedDepth;
+                }
+
+                TreeNode result = await sysManager.GetTreeAsync(path, depth);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/state", async ctx =>
+            {
+                SystemStateResponse state = await ads.GetSystemStateAsync(sysManager);
+                return ApiResult.Ok(state);
+            });
+
+            router.Register("PUT", Base + "/state", async ctx =>
+            {
+                SetSystemStateRequest req = ctx.ReadBody<SetSystemStateRequest>();
+                SetSystemStateResponse result = await ads.SetSystemStateAsync(req, sysManager);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/target", async ctx =>
+            {
+                SetTargetRequest req = ctx.ReadBody<SetTargetRequest>();
+                if (string.IsNullOrWhiteSpace(req.AmsNetId))
+                {
+                    throw new ApiException("Body field 'amsNetId' is required.", "AMS_NETID_REQUIRED");
+                }
+
+                await sysManager.SetTargetNetIdAsync(req.AmsNetId);
+                return ApiResult.Ok(new SetTargetResponse { AmsNetId = req.AmsNetId });
+            });
+
+            router.Register("POST", Base + "/activate", async ctx =>
+            {
+                ActivateConfigurationRequest req = ctx.ReadBody<ActivateConfigurationRequest>();
+                ActivateConfigurationResponse result = await sysManager.ActivateConfigurationAsync(req.Force);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/build", async ctx =>
+            {
+                BuildRequest req = ctx.ReadBody<BuildRequest>();
+                BuildResponse result = await sysManager.BuildAsync(req);
+                return result.Errors == 0
+                    ? ApiResult.Ok(result)
+                    : ApiResult.Fail($"Build failed with {result.Errors} error(s).", "BUILD_FAILED", result);
+            });
+
+            router.Register("GET", Base + "/output", async ctx =>
+            {
+                List<string> names = await sysManager.ListOutputPanesAsync();
+                return ApiResult.Ok(new OutputPaneListResponse { Names = names });
+            });
+
+            router.Register("GET", Base + "/output/{name}", async ctx =>
+            {
+                string text = await sysManager.GetOutputPaneTextAsync(ctx.RouteParams["name"]);
+                return ApiResult.Ok(new OutputPaneTextResponse { Name = ctx.RouteParams["name"], Text = text });
+            });
+
+            router.Register("GET", Base + "/projects", async ctx =>
+            {
+                List<SolutionProjectInfo> projects = await sysManager.GetSolutionProjectsAsync();
+                return ApiResult.Ok(new SolutionProjectListResponse { Projects = projects });
+            });
+
+            router.Register("GET", Base + "/projects/plc", async ctx =>
+            {
+                List<string> names = await sysManager.ListPlcProjectNamesAsync();
+                return ApiResult.Ok(new PlcProjectListResponse { Names = names });
+            });
+
+            router.Register("POST", Base + "/projects/plc", async ctx =>
+            {
+                CreateLibraryProjectRequest req = ctx.ReadBody<CreateLibraryProjectRequest>();
+                CreateLibraryProjectResponse result = await project.AddLibraryProjectAsync(req);
+                return ApiResult.Ok(result);
+            });
+        }
+    }
+}

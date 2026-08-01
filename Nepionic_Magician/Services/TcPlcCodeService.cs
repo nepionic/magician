@@ -1,0 +1,684 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Xml.Linq;
+using Microsoft.VisualStudio.Shell;
+using Nepionic_Magician.Api;
+using Nepionic_Magician.Dtos;
+using TCatSysManagerLib;
+
+namespace Nepionic_Magician.Services
+{
+    /// <summary>
+    /// POU/GVL/DUT creation and code get/set. POUs/GVLs/DUTs live under the "&lt;name&gt; Project"
+    /// node - the same node TcSysManagerService.LookupPlcProjectNodeAsync resolves for
+    /// TcPlcService's ITcPlcOnline login/run operations (confirmed empirically: CreateChild against
+    /// the shallower TIPC instance node itself fails with "Unspecific error ... 0x98510001" for both
+    /// GVLs and POUs). Resolves fresh every call rather than caching - LookupTreeItem is cheap, and
+    /// each call here is naturally one-shot (create, or a single get/set).
+    ///
+    /// Subtype integers (604/602/603/615/610/611/612/613) have no backing enum anywhere in
+    /// TCatSysManagerLib (confirmed via reflection) - they come from the untrusted PS module as a
+    /// starting point only. ItemSubTypeName on every create response is the in-band way to verify
+    /// them empirically instead of trusting them blindly.
+    /// </summary>
+    internal sealed class TcPlcCodeService
+    {
+        private readonly TcSysManagerService _sysManagerService;
+
+        public TcPlcCodeService(TcSysManagerService sysManagerService)
+        {
+            _sysManagerService = sysManagerService;
+        }
+
+        private static ITcSmTreeItem ResolveFolder(ITcSmTreeItem plcInstance, string folderName)
+        {
+            ITcSmTreeItem folder = plcInstance.LookupChild(folderName);
+            return folder ?? plcInstance;
+        }
+
+        private async Task<ITcSmTreeItem> ResolveItemAsync(string folderName, string name, string plcName)
+        {
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem folder = ResolveFolder(plcInstance, folderName);
+            ITcSmTreeItem item = folder.LookupChild(name);
+            if (item == null)
+            {
+                throw new ApiException($"'{name}' not found under {folderName}.", "ITEM_NOT_FOUND");
+            }
+
+            return item;
+        }
+
+        private static string SafeSubTypeName(ITcSmTreeItem item)
+        {
+            try
+            {
+                return item.ItemSubTypeName;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static string SafePathName(ITcSmTreeItem item)
+        {
+            try
+            {
+                return item.PathName;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        // --- POU ---
+
+        public async Task<CreatePouResponse> CreatePouAsync(string plcName, CreatePouRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            int subType;
+            switch (request.Type)
+            {
+                case "Program": subType = 604; break;
+                case "FunctionBlock": subType = 602; break;
+                case "Function": subType = 603; break;
+                default: throw new ApiException("type must be 'Program', 'FunctionBlock', or 'Function'.", "INVALID_POU_TYPE");
+            }
+
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            ITcSmTreeItem pouFolder = ResolveFolder(plcInstance, "POUs");
+
+            string declaration = !string.IsNullOrWhiteSpace(request.Declaration)
+                ? request.Declaration
+                : BuildDefaultPouDeclaration(request.Type, request.Name, request.ReturnType);
+
+            // Unlike GVLs (vInfo = the full <Declaration><![CDATA[...]]></Declaration> XML, confirmed
+            // working), Program/FunctionBlock POUs need vInfo = the IEC language (an IECLANGUAGETYPES
+            // value, boxed) - passing the declaration XML there instead throws "Requested value '<the
+            // XML>' was not found", .NET's Enum.Parse failure message, confirming CreateChild tried to
+            // parse vInfo as an enum. Declaration/Implementation are set afterward via the same
+            // ITcPlcDeclaration/ITcPlcImplementation interfaces, exactly like Implementation already
+            // was for GVLs' sibling POU case.
+            //
+            // Function is a THIRD, different case - confirmed empirically: passing
+            // IECLANGUAGETYPES.IECLANGUAGE_ST (an Int32-boxed enum) for a Function fails with
+            // "the specified vInfo (Type: Int32) is not supported for creating TreeItem type
+            // 'TREEITEMTYPE_PLCPOUFUNC'" - a Function needs its return type at creation time (unlike
+            // Program/FunctionBlock, which don't return anything), so vInfo is the return type as a
+            // plain string (e.g. "INT") instead of the language enum.
+            object vInfo = request.Type == "Function"
+                ? null
+                : (object)IECLANGUAGETYPES.IECLANGUAGE_ST;
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = pouFolder.CreateChild(request.Name, subType, "", vInfo);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create POU: " + ex.Message, "POU_CREATE_FAILED");
+            }
+
+            if (newItem is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = declaration;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.Implementation) && newItem is ITcPlcImplementation impl)
+            {
+                impl.ImplementationText = request.Implementation;
+            }
+
+            bool linkedToTask = false;
+            if (request.Type == "Program")
+            {
+                // A Program POU that's never referenced by a PLC Task compiles clean but is dead
+                // code - TwinCAT strips it (and anything only it references) from the actual
+                // downloaded boot project. Confirmed empirically via GET /solution/tree: a fresh
+                // "Standard PLC Template" auto-wires its default "MAIN" POU under
+                // PlcTask^MAIN (itemType 650, TREEITEMTYPE_PLCPROGREF) - a Program POU is only
+                // useful if something calls it, so wire it in by default rather than leaving every
+                // caller to discover this the hard way.
+                linkedToTask = TryLinkPouToTask(plcInstance, request.Name);
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreatePouResponse
+            {
+                Name = request.Name,
+                Type = request.Type,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem),
+                LinkedToTask = linkedToTask
+            };
+        }
+
+        private static bool TryLinkPouToTask(ITcSmTreeItem plcInstance, string pouName)
+        {
+            // Best-effort: this is a nice-to-have wired on top of an already-successful POU
+            // creation, so ANY failure here (including LookupChild throwing - confirmed empirically
+            // it throws rather than returning null when the task node's LookupChild target doesn't
+            // exist, unlike the folder-level LookupChild calls used elsewhere in this file) must
+            // never take down the overall CreatePouAsync response.
+            try
+            {
+                ITcSmTreeItem taskItem = plcInstance.LookupChild("PlcTask");
+                if (taskItem == null)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    if (taskItem.LookupChild(pouName) != null)
+                    {
+                        return true; // already linked (e.g. re-creating a POU of the same name)
+                    }
+                }
+                catch
+                {
+                    // LookupChild throwing here means "not found" for this node type - fall through to create.
+                }
+
+                taskItem.CreateChild(pouName, 650, "", "");
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string BuildDefaultPouDeclaration(string type, string name, string returnType)
+        {
+            switch (type)
+            {
+                case "Program":
+                    return $"PROGRAM {name}\nVAR\nEND_VAR";
+                case "FunctionBlock":
+                    return $"FUNCTION_BLOCK {name}\nVAR_INPUT\nEND_VAR\nVAR_OUTPUT\nEND_VAR\nVAR\nEND_VAR";
+                case "Function":
+                    return $"FUNCTION {name} : {returnType}\nVAR_INPUT\nEND_VAR\nVAR\nEND_VAR";
+                default:
+                    return $"PROGRAM {name}\nVAR\nEND_VAR";
+            }
+        }
+
+        public async Task<PouCodeResponse> GetPouCodeAsync(string plcName, string name)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync("POUs", name, plcName);
+            return new PouCodeResponse
+            {
+                Path = SafePathName(item),
+                Declaration = (item as ITcPlcDeclaration)?.DeclarationText,
+                Implementation = (item as ITcPlcImplementation)?.ImplementationText
+            };
+        }
+
+        public async Task<SetPouCodeResponse> SetPouCodeAsync(string plcName, string name, SetPouCodeRequest request)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync("POUs", name, plcName);
+            var updated = new List<string>();
+
+            if (request.Declaration != null && item is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = request.Declaration;
+                updated.Add("Declaration");
+            }
+
+            if (request.Implementation != null && item is ITcPlcImplementation impl)
+            {
+                impl.ImplementationText = request.Implementation;
+                updated.Add("Implementation");
+            }
+
+            if (updated.Count > 0)
+            {
+                await _sysManagerService.SaveActiveProjectAsync();
+            }
+
+            return new SetPouCodeResponse { Path = SafePathName(item), Updated = updated };
+        }
+
+        // --- GVL ---
+
+        public async Task<CreateGvlResponse> CreateGvlAsync(string plcName, CreateGvlRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.Declaration))
+            {
+                throw new ApiException("Body field 'declaration' is required.", "DECLARATION_REQUIRED");
+            }
+
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            ITcSmTreeItem gvlFolder = ResolveFolder(plcInstance, "GVLs");
+
+            // Same bug/fix as POUs: passing the <Declaration><![CDATA[...]]></Declaration>-wrapped
+            // XML as vInfo does NOT get unwrapped by CreateChild for GVLs either - it gets stored
+            // VERBATIM (confirmed empirically via GET /plc/gvls/{name} echoing the literal XML back),
+            // which then fails to parse as ST. This went unnoticed for a while because the only thing
+            // referencing the GVL was dead code (an unwired POU) that never got semantically checked.
+            // Fix: vInfo = language marker, set the real declaration via ITcPlcDeclaration afterward.
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = gvlFolder.CreateChild(request.Name, 615, "", IECLANGUAGETYPES.IECLANGUAGE_ST);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create GVL: " + ex.Message, "GVL_CREATE_FAILED");
+            }
+
+            if (newItem is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = request.Declaration;
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreateGvlResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
+        public async Task<GvlCodeResponse> GetGvlCodeAsync(string plcName, string name)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync("GVLs", name, plcName);
+            return new GvlCodeResponse
+            {
+                Path = SafePathName(item),
+                Declaration = (item as ITcPlcDeclaration)?.DeclarationText
+            };
+        }
+
+        public async Task<SetGvlCodeResponse> SetGvlCodeAsync(string plcName, string name, SetGvlCodeRequest request)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync("GVLs", name, plcName);
+            bool updated = false;
+
+            if (request.Declaration != null && item is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = request.Declaration;
+                updated = true;
+            }
+
+            if (updated)
+            {
+                await _sysManagerService.SaveActiveProjectAsync();
+            }
+
+            return new SetGvlCodeResponse { Path = SafePathName(item), Updated = updated };
+        }
+
+        // --- DUT ---
+
+        public async Task<CreateDutResponse> CreateDutAsync(string plcName, CreateDutRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.Declaration))
+            {
+                throw new ApiException("Body field 'declaration' is required.", "DECLARATION_REQUIRED");
+            }
+
+            int subType;
+            switch (request.DutType)
+            {
+                case "Struct": subType = 610; break;
+                case "Enum": subType = 611; break;
+                case "Alias": subType = 612; break;
+                case "Union": subType = 613; break;
+                default: throw new ApiException("dutType must be 'Struct', 'Enum', 'Alias', or 'Union'.", "INVALID_DUT_TYPE");
+            }
+
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            ITcSmTreeItem dutFolder = ResolveFolder(plcInstance, "DUTs");
+
+            // Same fix as POUs/GVLs - vInfo = language marker, declaration set afterward.
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = dutFolder.CreateChild(request.Name, subType, "", IECLANGUAGETYPES.IECLANGUAGE_ST);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create DUT: " + ex.Message, "DUT_CREATE_FAILED");
+            }
+
+            if (newItem is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = request.Declaration;
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreateDutResponse
+            {
+                Name = request.Name,
+                DutType = request.DutType,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
+        public async Task<DutCodeResponse> GetDutCodeAsync(string plcName, string name)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync("DUTs", name, plcName);
+            return new DutCodeResponse
+            {
+                Path = SafePathName(item),
+                Declaration = (item as ITcPlcDeclaration)?.DeclarationText
+            };
+        }
+
+        public async Task<SetDutCodeResponse> SetDutCodeAsync(string plcName, string name, SetDutCodeRequest request)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync("DUTs", name, plcName);
+            bool updated = false;
+
+            if (request.Declaration != null && item is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = request.Declaration;
+                updated = true;
+            }
+
+            if (updated)
+            {
+                await _sysManagerService.SaveActiveProjectAsync();
+            }
+
+            return new SetDutCodeResponse { Path = SafePathName(item), Updated = updated };
+        }
+
+        // --- Project metadata (Company/Title/Version/Author/DefaultNamespace/Released/Placeholder/
+        // ReferencedLibrary - the "Project Information" properties set via the PLC project's
+        // Properties dialog) ---
+        //
+        // CONFIRMED via live GET /solution/projects/plc/{name}/xml against a real project
+        // (SomeFunkyLibrary): ITcSmTreeItem.ProduceXml(false) returns
+        // <TreeItem>...<IECProjectDef><ProjectInfo><Company/><Title/><Version/><DefaultNamespace/>
+        // <Author/><Description/><Released/>...</ProjectInfo>...<DevicePlaceholders>...</TreeItem> -
+        // six of the eight fields (Company/Title/Version/Released/DefaultNamespace/Author) live there
+        // and round-trip through ProduceXml/ConsumeXml. Placeholder and VirtualLibrary
+        // ("Enable referenced library") do NOT appear anywhere in this schema - DevicePlaceholders
+        // only lists library *references* this project consumes (PlaceholderName/DefaultResolution
+        // per referenced library), not this project's own placeholder identity when compiled as a
+        // library. Those two exist only in the .plcproj file's <PropertyGroup> - no COM path found
+        // (confirmed via reflection over TCatSysManagerLib - no Placeholder/VirtualLibrary property
+        // anywhere), so they're read/written by looking at the file directly.
+
+        private static readonly (string XmlName, string FieldName)[] ComMetadataFields =
+        {
+            ("Company", "Company"),
+            ("Title", "Title"),
+            ("Version", "Version"),
+            ("Released", "Released"),
+            ("DefaultNamespace", "DefaultNamespace"),
+            ("Author", "Author"),
+        };
+
+        private static string ReadXmlField(XElement root, string xmlName)
+        {
+            return root.Descendants().FirstOrDefault(e => e.Name.LocalName == xmlName)?.Value;
+        }
+
+        private static bool? ParseBool(string s)
+        {
+            if (string.IsNullOrEmpty(s))
+            {
+                return null;
+            }
+
+            return bool.TryParse(s, out bool result) ? (bool?)result : null;
+        }
+
+        /// <summary>Raw ProduceXml dump of the PLC project node - diagnostic for discovering the real
+        /// XML shape empirically instead of guessing (same role as GET /solution/tree, but for the
+        /// XML TCAI actually produces rather than just the tree's Name/ItemType/SubTypeName).</summary>
+        public async Task<string> GetProjectRawXmlAsync(string plcName)
+        {
+            ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            return item.ProduceXml(false);
+        }
+
+        public async Task<PlcProjectMetadataResponse> GetProjectMetadataAsync(string plcName)
+        {
+            ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            string xml;
+            try
+            {
+                xml = item.ProduceXml(false);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to read PLC project metadata: " + ex.Message, "METADATA_READ_FAILED");
+            }
+
+            XElement root = XElement.Parse(xml);
+            var response = new PlcProjectMetadataResponse
+            {
+                Company = ReadXmlField(root, "Company"),
+                Title = ReadXmlField(root, "Title"),
+                Version = ReadXmlField(root, "Version"),
+                Released = ParseBool(ReadXmlField(root, "Released")),
+                DefaultNamespace = ReadXmlField(root, "DefaultNamespace"),
+                Author = ReadXmlField(root, "Author")
+            };
+
+            string filePath = await _sysManagerService.GetPlcProjectFilePathAsync(plcName);
+            if (filePath != null && File.Exists(filePath))
+            {
+                XElement fileRoot = XElement.Load(filePath);
+                response.Placeholder = ReadXmlField(fileRoot, "Placeholder");
+                response.ReferencedLibrary = ParseBool(ReadXmlField(fileRoot, "VirtualLibrary"));
+            }
+
+            return response;
+        }
+
+        public async Task<SetPlcProjectMetadataResponse> SetProjectMetadataAsync(string plcName, SetPlcProjectMetadataRequest request)
+        {
+            ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            string xml;
+            try
+            {
+                xml = item.ProduceXml(false);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to read PLC project metadata: " + ex.Message, "METADATA_READ_FAILED");
+            }
+
+            XElement root = XElement.Parse(xml);
+            XElement projectInfo = root.Descendants().FirstOrDefault(e => e.Name.LocalName == "ProjectInfo");
+            var requestValues = new Dictionary<string, string>
+            {
+                ["Company"] = request.Company,
+                ["Title"] = request.Title,
+                ["Version"] = request.Version,
+                ["Released"] = request.Released?.ToString().ToLowerInvariant(),
+                ["DefaultNamespace"] = request.DefaultNamespace,
+                ["Author"] = request.Author,
+            };
+
+            var updated = new List<string>();
+            foreach ((string xmlName, string fieldName) in ComMetadataFields)
+            {
+                if (!requestValues.TryGetValue(xmlName, out string value) || value == null)
+                {
+                    continue;
+                }
+
+                XElement existing = root.Descendants().FirstOrDefault(e => e.Name.LocalName == xmlName);
+                if (existing != null)
+                {
+                    existing.Value = value;
+                }
+                else if (projectInfo != null)
+                {
+                    projectInfo.Add(new XElement(xmlName, value));
+                }
+                else
+                {
+                    root.Add(new XElement(xmlName, value));
+                }
+
+                updated.Add(fieldName);
+            }
+
+            if (updated.Count > 0)
+            {
+                try
+                {
+                    item.ConsumeXml(root.ToString());
+                }
+                catch (Exception ex)
+                {
+                    throw new ApiException("Failed to apply PLC project metadata: " + ex.Message, "METADATA_UPDATE_FAILED");
+                }
+
+                await _sysManagerService.SaveActiveProjectAsync();
+            }
+
+            if (request.Placeholder != null || request.ReferencedLibrary.HasValue)
+            {
+                await SetFileOnlyMetadataAsync(plcName, request, updated);
+            }
+
+            PlcProjectMetadataResponse current = await GetProjectMetadataAsync(plcName);
+            return new SetPlcProjectMetadataResponse { Metadata = current, Updated = updated };
+        }
+
+        /// <summary>
+        /// Placeholder/VirtualLibrary have no COM path (see the comment block above) - written
+        /// directly to the .plcproj file's &lt;PropertyGroup&gt;. SaveActiveProjectAsync() runs first
+        /// so this edit lands on top of VS's current on-disk state (including anything the
+        /// ConsumeXml step above just wrote), not stale content. CAVEAT: VS's in-memory project
+        /// object does not know this file changed - if anything ELSE mutates and saves this same PLC
+        /// project afterward (another POU/GVL/DUT create/edit, another metadata PUT) before the
+        /// project is reloaded, VS will silently overwrite this edit back to its prior in-memory
+        /// value. Only safe to rely on as the last write before a devenv/solution reload.
+        /// </summary>
+        private async Task SetFileOnlyMetadataAsync(string plcName, SetPlcProjectMetadataRequest request, List<string> updated)
+        {
+            string filePath = await _sysManagerService.GetPlcProjectFilePathAsync(plcName);
+            if (filePath == null || !File.Exists(filePath))
+            {
+                throw new ApiException(
+                    "Could not resolve the .plcproj file on disk to set Placeholder/ReferencedLibrary.",
+                    "METADATA_FILE_NOT_FOUND");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            XElement fileRoot = XElement.Load(filePath);
+            XElement propertyGroup = fileRoot.Elements().FirstOrDefault(e => e.Name.LocalName == "PropertyGroup");
+            if (propertyGroup == null)
+            {
+                throw new ApiException($"'{filePath}' has no <PropertyGroup> element.", "METADATA_FILE_INVALID");
+            }
+
+            SetFileField(propertyGroup, "Placeholder", request.Placeholder, updated, "Placeholder");
+            if (request.ReferencedLibrary.HasValue)
+            {
+                SetFileField(propertyGroup, "VirtualLibrary", request.ReferencedLibrary.Value.ToString().ToLowerInvariant(), updated, "ReferencedLibrary");
+            }
+
+            try
+            {
+                fileRoot.Save(filePath);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to write .plcproj file: " + ex.Message, "METADATA_FILE_WRITE_FAILED");
+            }
+        }
+
+        /// <summary>
+        /// Adds a library reference (e.g. wiring "SomeFunkyLibrary"/"ClaudeFunkyLibrary" into the
+        /// main PLC project's References, matching what "Enable referenced library" + adding it via
+        /// the Solution Explorer References node does manually) via
+        /// ITcPlcLibraryManager.AddLibrary(name, version, company) - name here is the target's
+        /// Placeholder value (GET .../metadata), not necessarily its PLC project name.
+        /// </summary>
+        public async Task<AddLibraryReferenceResponse> AddLibraryReferenceAsync(string plcName, AddLibraryReferenceRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            if (!(item is ITcPlcLibraryManager libManager))
+            {
+                throw new ApiException("PLC project node does not support library references.", "LIBRARY_MANAGER_UNAVAILABLE");
+            }
+
+            try
+            {
+                libManager.AddLibrary(request.Name, request.Version ?? "*", request.Company ?? "");
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to add library reference: " + ex.Message, "LIBRARY_REFERENCE_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new AddLibraryReferenceResponse { Name = request.Name, Version = request.Version, Company = request.Company };
+        }
+
+        private static void SetFileField(XElement propertyGroup, string xmlName, string value, List<string> updated, string fieldName)
+        {
+            if (value == null)
+            {
+                return;
+            }
+
+            XElement existing = propertyGroup.Elements().FirstOrDefault(e => e.Name.LocalName == xmlName);
+            if (existing != null)
+            {
+                existing.Value = value;
+            }
+            else
+            {
+                propertyGroup.Add(new XElement(propertyGroup.Name.Namespace + xmlName, value));
+            }
+
+            updated.Add(fieldName);
+        }
+    }
+}

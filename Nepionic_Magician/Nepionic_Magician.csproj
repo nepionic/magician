@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <MinimumVisualStudioVersion>17.0</MinimumVisualStudioVersion>
+    <VSToolsPath Condition="'$(VSToolsPath)' == ''">$(MSBuildExtensionsPath32)\Microsoft\VisualStudio\v$(VisualStudioVersion)</VSToolsPath>
+  </PropertyGroup>
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectTypeGuids>{82b43b9b-a64c-4715-b499-d71e9ca2bd60};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>
+    <ProjectGuid>{B232AB3A-974A-4416-AD4A-28676873B41F}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>Nepionic_Magician</RootNamespace>
+    <AssemblyName>Nepionic_Magician</AssemblyName>
+    <TargetFrameworkVersion>v4.8.1</TargetFrameworkVersion>
+    <GeneratePkgDefFile>true</GeneratePkgDefFile>
+    <IncludeAssemblyInVSIXContainer>true</IncludeAssemblyInVSIXContainer>
+    <IncludeDebugSymbolsInVSIXContainer>false</IncludeDebugSymbolsInVSIXContainer>
+    <IncludeDebugSymbolsInLocalVSIXDeployment>false</IncludeDebugSymbolsInLocalVSIXDeployment>
+    <CopyBuildOutputToOutputDirectory>true</CopyBuildOutputToOutputDirectory>
+    <CopyOutputSymbolsToOutputDirectory>false</CopyOutputSymbolsToOutputDirectory>
+    <StartAction>Program</StartAction>
+    <StartProgram Condition="'$(DevEnvDir)' != ''">$(DevEnvDir)devenv.exe</StartProgram>
+    <StartArguments>/rootsuffix Exp</StartArguments>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Guids.cs" />
+    <Compile Include="NepionicMagicianPackage.cs" />
+    <Compile Include="Http\HttpServer.cs" />
+    <Compile Include="Http\Router.cs" />
+    <Compile Include="Http\RouteContext.cs" />
+    <Compile Include="Http\IRouteHandler.cs" />
+    <Compile Include="Http\JsonHelper.cs" />
+    <Compile Include="Api\ApiResult.cs" />
+    <Compile Include="Api\ApiError.cs" />
+    <Compile Include="Api\ApiException.cs" />
+    <Compile Include="Services\TcSysManagerService.cs" />
+    <Compile Include="Services\TcAdsService.cs" />
+    <Compile Include="Services\TcAdsSymbolHelper.cs" />
+    <Compile Include="Services\TcPlcService.cs" />
+    <Compile Include="Services\TcPlcCodeService.cs" />
+    <Compile Include="Services\TcProjectService.cs" />
+    <Compile Include="Services\RuntimeService.cs" />
+    <Compile Include="Services\TcDebuggerService.cs" />
+    <Compile Include="Handlers\SolutionHandlers.cs" />
+    <Compile Include="Handlers\AdsHandlers.cs" />
+    <Compile Include="Handlers\PlcHandlers.cs" />
+    <Compile Include="Handlers\RuntimeHandlers.cs" />
+    <Compile Include="Handlers\DebuggerHandlers.cs" />
+    <Compile Include="Dtos\SystemDtos.cs" />
+    <Compile Include="Dtos\AdsDtos.cs" />
+    <Compile Include="Dtos\PlcDtos.cs" />
+    <Compile Include="Dtos\PlcCodeDtos.cs" />
+    <Compile Include="Dtos\RuntimeDtos.cs" />
+    <Compile Include="Dtos\DebuggerDtos.cs" />
+    <Compile Include="Options\ServerOptions.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="source.extension.vsixmanifest">
+      <SubType>Designer</SubType>
+    </None>
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Net" />
+    <Reference Include="EnvDTE" />
+    <Reference Include="EnvDTE80" />
+    <Reference Include="TCatSysManagerLib">
+      <EmbedInteropTypes>false</EmbedInteropTypes>
+    </Reference>
+    <Reference Include="System.Management" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.0.32112.339" ExcludeAssets="runtime" NoWarn="NU1604" />
+    <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2142" NoWarn="NU1604" />
+    <PackageReference Include="Beckhoff.TwinCAT.Ads" Version="7.0.292" />
+    <PackageReference Include="System.Text.Json" Version="10.0.10" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Import Project="$(VSToolsPath)\VSSDK\Microsoft.VsSDK.targets" Condition="'$(VSToolsPath)' != ''" />
+  <!--
+    The default GetVsixSourceItems pipeline silently drops several runtime dependencies from the
+    VSIX payload (System.Text.Json.dll and its net462 polyfill closure - Microsoft.Bcl.AsyncInterfaces,
+    System.Buffers, System.IO.Pipelines, System.Memory, System.Numerics.Vectors,
+    System.Runtime.CompilerServices.Unsafe, System.Security.*, System.Threading.Tasks.Extensions -
+    even though they're all copied to the build output and are real runtime dependencies of our code
+    (JsonHelper.cs) and of Beckhoff.TwinCAT.Ads. Likely cause: Microsoft.VisualStudio.SDK
+    (ExcludeAssets="runtime") also transitively touches some of these, and NuGet/VSSDK's asset-trimming
+    treats the shared edges as redundant. Without this, the package fails to load at runtime with
+    "Could not load file or assembly 'Nepionic_Magician' ... The system cannot find the file
+    specified" (a missing dependency, not Nepionic_Magician.dll itself, is what's actually absent).
+    Simplest robust fix: ship every DLL that lands in the build output, not just the assembly itself.
+  -->
+  <Target Name="IncludeAllOutputDllsInVsix" AfterTargets="GetVsixSourceItems">
+    <ItemGroup>
+      <_AllOutputDlls Include="$(OutDir)*.dll" Exclude="$(OutDir)$(AssemblyName).dll" />
+      <VSIXSourceItem Include="@(_AllOutputDlls)" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    Manual attempts to inject a "CodeBase" entry into the auto-generated pkgdef (both as a separate
+    duplicate section and merged into the existing one) had zero effect - confirmed via Fusion
+    assembly-bind logging that VS never even attempted a CodeBase-driven load for our package,
+    only plain simple-name probing against devenv.exe-relative paths. The correct, purpose-built fix
+    is [ProvideBindingPath] on the package class (NepionicMagicianPackage.cs), which registers a
+    proper "BindingPaths" pkgdef entry that VS's AppDomain setup reads BEFORE package instantiation -
+    the same mechanism a TwinCAT PLC component was independently observed using for its own folder.
+  -->
+  <!-- To modify your build process, add your task inside one of the targets below and uncomment it.
+       Other similar extension points exist, see Microsoft.Common.targets.
+  <Target Name="BeforeBuild">
+  </Target>
+  <Target Name="AfterBuild">
+  </Target>
+  -->
+</Project>
