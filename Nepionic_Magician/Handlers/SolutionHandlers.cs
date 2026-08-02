@@ -50,6 +50,37 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(result);
             });
 
+            router.Register("PUT", Base + "/tree/rename", async ctx =>
+            {
+                string path = ctx.Query("path");
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    throw new ApiException("Query parameter 'path' is required.", "PATH_REQUIRED");
+                }
+
+                RenameTreeItemRequest req = ctx.ReadBody<RenameTreeItemRequest>();
+                RenameTreeItemResponse result = await sysManager.RenameTreeItemAsync(path, req.Name);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/tree/move", async ctx =>
+            {
+                string path = ctx.Query("path");
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    throw new ApiException("Query parameter 'path' is required.", "PATH_REQUIRED");
+                }
+
+                MoveTreeItemRequest req = ctx.ReadBody<MoveTreeItemRequest>();
+                if (string.IsNullOrWhiteSpace(req.DestPath))
+                {
+                    throw new ApiException("Body field 'destPath' is required.", "DEST_PATH_REQUIRED");
+                }
+
+                MoveTreeItemResponse result = await sysManager.MoveTreeItemAsync(path, req.DestPath);
+                return ApiResult.Ok(result);
+            });
+
             router.Register("GET", Base + "/state", async ctx =>
             {
                 SystemStateResponse state = await ads.GetSystemStateAsync(sysManager);

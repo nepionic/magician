@@ -185,6 +185,123 @@ namespace Nepionic_Magician.Services
             }
         }
 
+        /// <summary>
+        /// ITcSmTreeItem.Name has a public setter (confirmed via reflection over TCatSysManagerLib) -
+        /// this is the same rename path the Solution Explorer "Rename" context-menu item drives.
+        /// </summary>
+        public async Task<RenameTreeItemResponse> RenameTreeItemAsync(string path, string newName)
+        {
+            if (string.IsNullOrWhiteSpace(newName))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem item = await LookupTreeItemAsync(path);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            string oldName = item.Name;
+            try
+            {
+                item.Name = newName;
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Rename failed: " + ex.Message, "RENAME_FAILED");
+            }
+
+            await SaveActiveProjectAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            return new RenameTreeItemResponse
+            {
+                PathName = item.PathName,
+                OldName = oldName,
+                NewName = newName
+            };
+        }
+
+        /// <summary>
+        /// ITcSmTreeItem has no direct "move"/reparent method - built on the file-based Export/Import
+        /// pair instead (real, public method signatures confirmed via reflection over
+        /// TCatSysManagerLib; NOT confirmed to be what the UI's own drag-drop/cut-paste calls
+        /// internally - that implementation is native COM code, not a decompilable managed assembly).
+        ///
+        /// Two behaviors were only discovered by a live failure, at the cost of destroying a test
+        /// project's Task item - DeleteChild deletes the backing file on disk IMMEDIATELY, not merely
+        /// in-memory pending a project Save, so it is not safe to delete-before-confirming-import as
+        /// the first version of this method did. Order here is deliberately import-into-destination
+        /// FIRST, and only delete from source if that succeeded - if ImportChild throws, the original
+        /// item is untouched. Also: ImportChild's bstrName parameter must be "" (empty) for at least a
+        /// PLCTASK item - passing the item's own name back throws "Cannot change imported child name.
+        /// Please specify without childName!"; the imported item keeps whatever name is embedded in
+        /// the export.
+        /// </summary>
+        public async Task<MoveTreeItemResponse> MoveTreeItemAsync(string sourcePath, string destParentPath)
+        {
+            ITcSmTreeItem source = await LookupTreeItemAsync(sourcePath);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem sourceParent = source.Parent;
+            if (sourceParent == null)
+            {
+                throw new ApiException("Source item has no parent to move it out of.", "NO_PARENT");
+            }
+
+            ITcSmTreeItem destParent = await LookupTreeItemAsync(destParentPath);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            // ExportChild rejects a plain ".xti" filename for at least a PLCTASK item with "doesn't
+            // specify a zip archive!" - it expects a zip-container extension. Untested whether this
+            // is universal across all item types or task-specific.
+            string itemName = source.Name;
+            string tempFile = Path.Combine(Path.GetTempPath(), $"{itemName}_{Guid.NewGuid():N}.zip");
+
+            try
+            {
+                sourceParent.ExportChild(itemName, tempFile);
+
+                ITcSmTreeItem newItem = destParent.ImportChild(tempFile, "", true, "");
+                if (newItem == null)
+                {
+                    throw new ApiException($"Import into '{destParentPath}' returned no item.", "MOVE_FAILED");
+                }
+
+                // Only reached if the import above succeeded - the original is never removed on a failed move.
+                sourceParent.DeleteChild(itemName);
+
+                await SaveActiveProjectAsync();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+                return new MoveTreeItemResponse
+                {
+                    OldPathName = sourcePath,
+                    NewPathName = newItem.PathName
+                };
+            }
+            catch (ApiException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Move failed: " + ex.Message, "MOVE_FAILED");
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempFile))
+                    {
+                        File.Delete(tempFile);
+                    }
+                }
+                catch
+                {
+                    // best-effort cleanup
+                }
+            }
+        }
+
         public async Task<string> GetTargetNetIdAsync()
         {
             ITcSysManager3 sysManager = await GetSysManagerAsync();

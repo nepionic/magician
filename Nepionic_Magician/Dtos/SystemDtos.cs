@@ -130,4 +130,28 @@ namespace Nepionic_Magician.Dtos
     {
         public List<SolutionProjectInfo> Projects { get; set; } = new List<SolutionProjectInfo>();
     }
+
+    public sealed class RenameTreeItemRequest
+    {
+        public string Name { get; set; }
+    }
+
+    public sealed class RenameTreeItemResponse
+    {
+        public string PathName { get; set; }
+        public string OldName { get; set; }
+        public string NewName { get; set; }
+    }
+
+    public sealed class MoveTreeItemRequest
+    {
+        /// <summary>PathName of the destination parent (the item to move *into*), not the new sibling path.</summary>
+        public string DestPath { get; set; }
+    }
+
+    public sealed class MoveTreeItemResponse
+    {
+        public string OldPathName { get; set; }
+        public string NewPathName { get; set; }
+    }
 }
