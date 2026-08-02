@@ -423,14 +423,59 @@ namespace Nepionic_Magician.Services
             return new PouSourceResponse { Path = SafePathName(item), Source = string.Join("\n\n", parts) };
         }
 
+        /// <summary>
+        /// Generic subtype -> IEC closing-keyword lookup, used by both AppendSourcePart (to append
+        /// the right END_XXX on the way out) and the parser (to recognize END_XXX as a section
+        /// terminator on the way in) - the same open/close pairing pattern applies uniformly across
+        /// every POU-ish construct (Program/FunctionBlock/Function/Method/Property/Interface), so
+        /// this is one table rather than special-cased per construct.
+        /// </summary>
+        private static readonly Dictionary<string, string> ClosingKeywordBySubTypeName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["TREEITEMTYPE_PLCPOUPROG"] = "END_PROGRAM",
+            ["TREEITEMTYPE_PLCPOUFUNC"] = "END_FUNCTION",
+            ["TREEITEMTYPE_PLCPOUFB"] = "END_FUNCTION_BLOCK",
+            ["TREEITEMTYPE_PLCMETHOD"] = "END_METHOD",
+            ["TREEITEMTYPE_PLCITFMETH"] = "END_METHOD",
+            ["TREEITEMTYPE_PLCPROP"] = "END_PROPERTY",
+            ["TREEITEMTYPE_PLCITFPROP"] = "END_PROPERTY",
+            ["TREEITEMTYPE_PLCPROPGET"] = "END_GET",
+            ["TREEITEMTYPE_PLCPROPSET"] = "END_SET",
+            ["TREEITEMTYPE_PLCITFPROPGET"] = "END_GET",
+            ["TREEITEMTYPE_PLCITFPROPSET"] = "END_SET",
+            ["TREEITEMTYPE_PLCITF"] = "END_INTERFACE",
+        };
+
+        private static readonly HashSet<string> ClosingKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "END_PROGRAM", "END_FUNCTION", "END_FUNCTION_BLOCK", "END_METHOD",
+            "END_PROPERTY", "END_GET", "END_SET", "END_INTERFACE", "END_CLASS"
+        };
+
+        private static string GetClosingKeyword(string subTypeName)
+        {
+            return subTypeName != null && ClosingKeywordBySubTypeName.TryGetValue(subTypeName, out string kw) ? kw : null;
+        }
+
+        private static bool IsClosingLine(string line)
+        {
+            return ClosingKeywords.Contains(line.Trim());
+        }
+
         private static void AppendSourcePart(List<string> parts, ITcSmTreeItem item)
         {
             string declaration = (item as ITcPlcDeclaration)?.DeclarationText ?? "";
             string implementation = (item as ITcPlcImplementation)?.ImplementationText;
+            string closingKeyword = GetClosingKeyword(SafeSubTypeName(item));
 
             string part = string.IsNullOrWhiteSpace(implementation)
                 ? declaration
                 : declaration + "\n\n" + implementation;
+
+            if (closingKeyword != null)
+            {
+                part += "\n" + closingKeyword;
+            }
 
             parts.Add(part);
         }
@@ -511,7 +556,10 @@ namespace Nepionic_Magician.Services
             return trimmed.StartsWith("PROGRAM ", StringComparison.OrdinalIgnoreCase)
                 || trimmed.StartsWith("FUNCTION_BLOCK ", StringComparison.OrdinalIgnoreCase)
                 || trimmed.StartsWith("FUNCTION ", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("METHOD ", StringComparison.OrdinalIgnoreCase);
+                || trimmed.StartsWith("METHOD ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("PROPERTY ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("INTERFACE ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("CLASS ", StringComparison.OrdinalIgnoreCase);
         }
 
         private static string ExtractHeaderName(string line)
@@ -578,10 +626,15 @@ namespace Nepionic_Magician.Services
                 }
 
                 var implLines = new List<string>();
-                while (i < lines.Length && !IsHeaderLine(lines[i]))
+                while (i < lines.Length && !IsHeaderLine(lines[i]) && !IsClosingLine(lines[i]))
                 {
                     implLines.Add(lines[i]);
                     i++;
+                }
+
+                if (i < lines.Length && IsClosingLine(lines[i]))
+                {
+                    i++; // consume the END_XXX terminator itself - not part of the implementation text
                 }
 
                 sections.Add(new ParsedPouSection
