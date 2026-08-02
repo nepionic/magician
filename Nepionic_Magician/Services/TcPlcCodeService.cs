@@ -407,28 +407,21 @@ namespace Nepionic_Magician.Services
         public async Task<PouSourceResponse> GetPouSourceAsync(string plcName, string name, string folderPath)
         {
             ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "POUs");
-
-            var parts = new List<string>();
-            AppendSourcePart(parts, item);
-
-            for (int i = 1; i <= item.ChildCount; i++)
-            {
-                ITcSmTreeItem child = item.Child[i];
-                if (SafeSubTypeName(child) == "TREEITEMTYPE_PLCMETHOD")
-                {
-                    AppendSourcePart(parts, child);
-                }
-            }
-
-            return new PouSourceResponse { Path = SafePathName(item), Source = string.Join("\n\n", parts) };
+            return new PouSourceResponse { Path = SafePathName(item), Source = BuildSourceText(item) };
         }
 
+        private static readonly HashSet<string> RecursableSubTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "TREEITEMTYPE_PLCMETHOD", "TREEITEMTYPE_PLCPROP",
+            "TREEITEMTYPE_PLCPROPGET", "TREEITEMTYPE_PLCPROPSET"
+        };
+
         /// <summary>
-        /// Generic subtype -> IEC closing-keyword lookup, used by both AppendSourcePart (to append
+        /// Generic subtype -> IEC closing-keyword lookup, used by both BuildSourceText (to append
         /// the right END_XXX on the way out) and the parser (to recognize END_XXX as a section
         /// terminator on the way in) - the same open/close pairing pattern applies uniformly across
-        /// every POU-ish construct (Program/FunctionBlock/Function/Method/Property/Interface), so
-        /// this is one table rather than special-cased per construct.
+        /// every POU-ish construct (Program/FunctionBlock/Function/Method/Property/Get/Set/
+        /// Interface), so this is one table rather than special-cased per construct.
         /// </summary>
         private static readonly Dictionary<string, string> ClosingKeywordBySubTypeName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -446,15 +439,50 @@ namespace Nepionic_Magician.Services
             ["TREEITEMTYPE_PLCITF"] = "END_INTERFACE",
         };
 
+        /// <summary>
+        /// Confirmed live: unlike Program/FunctionBlock/Function/Method/Property (whose own
+        /// DeclarationText already starts with their own header line, e.g. "METHOD Foo"), a
+        /// Property's Get/Set accessors have NO header text of their own at all - DeclarationText is
+        /// just the bare VAR block ("PUBLIC\nVAR\nEND_VAR"). Synthesize the GET/SET keyword as a
+        /// prefix on the way out so the format reads as proper matched IEC text; strip it back off on
+        /// the way in before it reaches DeclarationText (see ParseOneSection's headerIsBareKeyword).
+        /// </summary>
+        private static readonly Dictionary<string, string> SynthesizedHeaderBySubTypeName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["TREEITEMTYPE_PLCPROPGET"] = "GET",
+            ["TREEITEMTYPE_PLCPROPSET"] = "SET",
+            ["TREEITEMTYPE_PLCITFPROPGET"] = "GET",
+            ["TREEITEMTYPE_PLCITFPROPSET"] = "SET",
+        };
+
         private static readonly HashSet<string> ClosingKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "END_PROGRAM", "END_FUNCTION", "END_FUNCTION_BLOCK", "END_METHOD",
             "END_PROPERTY", "END_GET", "END_SET", "END_INTERFACE", "END_CLASS"
         };
 
+        /// <summary>Which header keywords may legally appear nested directly inside another - lets
+        /// the parser decide "is this next header line a child of the section I'm parsing, or a
+        /// sibling/outer one I should stop and hand back up to my caller".</summary>
+        private static readonly Dictionary<string, HashSet<string>> ValidChildHeaders = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["PROGRAM"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "METHOD", "PROPERTY" },
+            ["FUNCTION_BLOCK"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "METHOD", "PROPERTY" },
+            ["CLASS"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "METHOD", "PROPERTY" },
+            ["INTERFACE"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "METHOD", "PROPERTY" },
+            ["PROPERTY"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "GET", "SET" },
+        };
+
+        private static readonly HashSet<string> NoChildHeaders = new HashSet<string>();
+
         private static string GetClosingKeyword(string subTypeName)
         {
             return subTypeName != null && ClosingKeywordBySubTypeName.TryGetValue(subTypeName, out string kw) ? kw : null;
+        }
+
+        private static string GetSynthesizedHeader(string subTypeName)
+        {
+            return subTypeName != null && SynthesizedHeaderBySubTypeName.TryGetValue(subTypeName, out string h) ? h : null;
         }
 
         private static bool IsClosingLine(string line)
@@ -462,86 +490,150 @@ namespace Nepionic_Magician.Services
             return ClosingKeywords.Contains(line.Trim());
         }
 
-        private static void AppendSourcePart(List<string> parts, ITcSmTreeItem item)
+        /// <summary>
+        /// Builds this item's own IEC text (with a synthesized GET/SET header if it needs one),
+        /// recurses into any declaration/implementation-bearing child (Method, Property, and a
+        /// Property's own Get/Set), and closes with the right END_XXX AFTER all of those - so
+        /// PROPERTY's END_PROPERTY correctly comes after its nested GET/SET blocks, not before them.
+        /// </summary>
+        private static string BuildSourceText(ITcSmTreeItem item)
         {
+            string subTypeName = SafeSubTypeName(item);
             string declaration = (item as ITcPlcDeclaration)?.DeclarationText ?? "";
             string implementation = (item as ITcPlcImplementation)?.ImplementationText;
-            string closingKeyword = GetClosingKeyword(SafeSubTypeName(item));
+            string synthesizedHeader = GetSynthesizedHeader(subTypeName);
+            string closingKeyword = GetClosingKeyword(subTypeName);
 
-            string part = string.IsNullOrWhiteSpace(implementation)
-                ? declaration
-                : declaration + "\n\n" + implementation;
+            var lines = new List<string>();
+            if (synthesizedHeader != null)
+            {
+                lines.Add(synthesizedHeader);
+            }
+
+            lines.Add(declaration);
+
+            if (!string.IsNullOrWhiteSpace(implementation))
+            {
+                lines.Add("");
+                lines.Add(implementation);
+            }
+
+            for (int i = 1; i <= item.ChildCount; i++)
+            {
+                ITcSmTreeItem child = item.Child[i];
+                if (RecursableSubTypes.Contains(SafeSubTypeName(child) ?? ""))
+                {
+                    lines.Add("");
+                    lines.Add(BuildSourceText(child));
+                }
+            }
 
             if (closingKeyword != null)
             {
-                part += "\n" + closingKeyword;
+                lines.Add(closingKeyword);
             }
 
-            parts.Add(part);
+            return string.Join("\n", lines);
         }
 
         /// <summary>
-        /// Reverse of GetPouSourceAsync: parses a single plain-text blob back into per-item
-        /// Declaration/Implementation. Splits on header lines (PROGRAM/FUNCTION_BLOCK/FUNCTION/
-        /// METHOD); within each section, the declaration is the contiguous run of VAR*/END_VAR
-        /// blocks immediately after the header, and everything after that (until the next header or
-        /// end of text) is the implementation. The first section is the POU itself; any further
-        /// sections must be METHOD and are matched by name against EXISTING method children - this
-        /// does not create new methods (use POST .../methods first).
+        /// Reverse of GetPouSourceAsync: parses a single plain-text blob back into a tree of sections
+        /// mirroring the real nesting (Program/FunctionBlock/Function/Interface/Class -> Method/
+        /// Property -> Get/Set), matching each against EXISTING children by name (Get/Set matched
+        /// positionally since they have no name of their own - a Property has at most one of each).
+        /// Does not create new Methods/Properties/accessors - those must already exist (via the
+        /// respective POST endpoints) before their content can be set this way.
         /// </summary>
         public async Task<SetPouSourceResponse> SetPouSourceAsync(string plcName, string name, string folderPath, SetPouSourceRequest request)
         {
             ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "POUs");
 
-            List<ParsedPouSection> sections = ParsePouSource(request.Source);
-            if (sections.Count == 0)
+            List<ParsedPouSection> topSections = ParsePouSource(request.Source);
+            if (topSections.Count == 0)
             {
                 throw new ApiException(
-                    "No PROGRAM/FUNCTION_BLOCK/FUNCTION/METHOD header line found in source.", "SOURCE_PARSE_FAILED");
+                    "No PROGRAM/FUNCTION_BLOCK/FUNCTION/METHOD/PROPERTY/INTERFACE/CLASS header line found in source.",
+                    "SOURCE_PARSE_FAILED");
             }
 
             var updated = new List<string>();
-            ApplySection(item, sections[0], "Declaration", "Implementation", updated);
-
-            for (int i = 1; i < sections.Count; i++)
-            {
-                ParsedPouSection section = sections[i];
-                ITcSmTreeItem methodItem = TryLookupChild(item, section.Name);
-                if (methodItem == null)
-                {
-                    throw new ApiException(
-                        $"Method '{section.Name}' not found under '{item.PathName}' - create it first via POST .../methods.",
-                        "METHOD_NOT_FOUND");
-                }
-
-                ApplySection(methodItem, section, $"Method:{section.Name}:Declaration", $"Method:{section.Name}:Implementation", updated);
-            }
+            ParsedPouSection topSection = topSections[0];
+            ApplySection(item, topSection, "", updated);
+            ApplyChildSections(item, topSection.Children, "", updated);
 
             await _sysManagerService.SaveActiveProjectAsync();
 
             return new SetPouSourceResponse { Path = SafePathName(item), Updated = updated };
         }
 
-        private static void ApplySection(ITcSmTreeItem item, ParsedPouSection section, string declLabel, string implLabel, List<string> updated)
+        private static void ApplyChildSections(ITcSmTreeItem parentItem, List<ParsedPouSection> childSections, string pathPrefix, List<string> updated)
+        {
+            foreach (ParsedPouSection section in childSections)
+            {
+                ITcSmTreeItem childItem;
+                string label;
+
+                if (string.Equals(section.HeaderKeyword, "GET", StringComparison.OrdinalIgnoreCase))
+                {
+                    childItem = TryLookupChild(parentItem, "Get");
+                    label = pathPrefix + "Get";
+                    if (childItem == null)
+                    {
+                        throw new ApiException(
+                            $"Get accessor not found under '{parentItem.PathName}' - create it first via POST .../get.",
+                            "ACCESSOR_NOT_FOUND");
+                    }
+                }
+                else if (string.Equals(section.HeaderKeyword, "SET", StringComparison.OrdinalIgnoreCase))
+                {
+                    childItem = TryLookupChild(parentItem, "Set");
+                    label = pathPrefix + "Set";
+                    if (childItem == null)
+                    {
+                        throw new ApiException(
+                            $"Set accessor not found under '{parentItem.PathName}' - create it first via POST .../set.",
+                            "ACCESSOR_NOT_FOUND");
+                    }
+                }
+                else
+                {
+                    childItem = TryLookupChild(parentItem, section.Name);
+                    label = pathPrefix + section.HeaderKeyword + ":" + section.Name;
+                    if (childItem == null)
+                    {
+                        throw new ApiException(
+                            $"{section.HeaderKeyword} '{section.Name}' not found under '{parentItem.PathName}' - create it first.",
+                            "SECTION_NOT_FOUND");
+                    }
+                }
+
+                ApplySection(childItem, section, label, updated);
+                ApplyChildSections(childItem, section.Children, label + ":", updated);
+            }
+        }
+
+        private static void ApplySection(ITcSmTreeItem item, ParsedPouSection section, string label, List<string> updated)
         {
             if (item is ITcPlcDeclaration decl)
             {
                 decl.DeclarationText = section.Declaration;
-                updated.Add(declLabel);
+                updated.Add(string.IsNullOrEmpty(label) ? "Declaration" : label + ":Declaration");
             }
 
             if (item is ITcPlcImplementation impl)
             {
                 impl.ImplementationText = section.Implementation;
-                updated.Add(implLabel);
+                updated.Add(string.IsNullOrEmpty(label) ? "Implementation" : label + ":Implementation");
             }
         }
 
         private sealed class ParsedPouSection
         {
+            public string HeaderKeyword;
             public string Name;
             public string Declaration;
             public string Implementation;
+            public List<ParsedPouSection> Children = new List<ParsedPouSection>();
         }
 
         private static readonly HashSet<string> VarSectionKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -552,7 +644,13 @@ namespace Nepionic_Magician.Services
 
         private static bool IsHeaderLine(string line)
         {
-            string trimmed = line.TrimStart();
+            string trimmed = line.Trim();
+            if (string.Equals(trimmed, "GET", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "SET", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
             return trimmed.StartsWith("PROGRAM ", StringComparison.OrdinalIgnoreCase)
                 || trimmed.StartsWith("FUNCTION_BLOCK ", StringComparison.OrdinalIgnoreCase)
                 || trimmed.StartsWith("FUNCTION ", StringComparison.OrdinalIgnoreCase)
@@ -562,10 +660,43 @@ namespace Nepionic_Magician.Services
                 || trimmed.StartsWith("CLASS ", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static string ExtractHeaderKeyword(string line)
+        {
+            string trimmed = line.Trim();
+            if (string.Equals(trimmed, "GET", StringComparison.OrdinalIgnoreCase)) return "GET";
+            if (string.Equals(trimmed, "SET", StringComparison.OrdinalIgnoreCase)) return "SET";
+
+            string[] tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            return tokens.Length > 0 ? tokens[0].ToUpperInvariant() : null;
+        }
+
+        /// <summary>Confirmed live: TwinCAT's own generated Property declaration includes an access
+        /// modifier between the keyword and the name ("PROPERTY PUBLIC MyProp : BOOL") - Method may
+        /// do the same. Skip any of these rather than assuming the name is always token[1].</summary>
+        private static readonly HashSet<string> AccessModifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "PUBLIC", "PRIVATE", "PROTECTED", "INTERNAL"
+        };
+
         private static string ExtractHeaderName(string line)
         {
-            string[] tokens = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-            return tokens.Length >= 2 ? tokens[1] : null;
+            string trimmed = line.Trim();
+            if (string.Equals(trimmed, "GET", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "SET", StringComparison.OrdinalIgnoreCase))
+            {
+                return null; // no name token - Get/Set are matched positionally, not by name
+            }
+
+            string[] tokens = trimmed.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int idx = 1; idx < tokens.Length; idx++)
+            {
+                if (!AccessModifiers.Contains(tokens[idx]))
+                {
+                    return tokens[idx];
+                }
+            }
+
+            return null;
         }
 
         private static bool IsVarSectionStart(string line)
@@ -603,49 +734,100 @@ namespace Nepionic_Magician.Services
                     break;
                 }
 
-                string headerLine = lines[i];
-                string name = ExtractHeaderName(headerLine);
-                i++;
-
-                var declLines = new List<string> { headerLine };
-                while (i < lines.Length && IsVarSectionStart(lines[i]))
-                {
-                    declLines.Add(lines[i]);
-                    i++;
-                    while (i < lines.Length && !IsEndVarLine(lines[i]))
-                    {
-                        declLines.Add(lines[i]);
-                        i++;
-                    }
-
-                    if (i < lines.Length)
-                    {
-                        declLines.Add(lines[i]); // the END_VAR line itself
-                        i++;
-                    }
-                }
-
-                var implLines = new List<string>();
-                while (i < lines.Length && !IsHeaderLine(lines[i]) && !IsClosingLine(lines[i]))
-                {
-                    implLines.Add(lines[i]);
-                    i++;
-                }
-
-                if (i < lines.Length && IsClosingLine(lines[i]))
-                {
-                    i++; // consume the END_XXX terminator itself - not part of the implementation text
-                }
-
-                sections.Add(new ParsedPouSection
-                {
-                    Name = name,
-                    Declaration = string.Join("\n", declLines).TrimEnd(),
-                    Implementation = string.Join("\n", implLines).Trim()
-                });
+                sections.Add(ParseOneSection(lines, ref i));
             }
 
             return sections;
+        }
+
+        /// <summary>
+        /// Parses one section (header, declaration's VAR blocks, implementation, and any nested
+        /// child sections) starting at lines[i], advancing i past everything it consumed - including
+        /// its own closing END_XXX line, if one was found - so the caller resumes exactly where this
+        /// section ended.
+        /// </summary>
+        private static ParsedPouSection ParseOneSection(string[] lines, ref int i)
+        {
+            string headerLine = lines[i];
+            string headerKeyword = ExtractHeaderKeyword(headerLine);
+            string name = ExtractHeaderName(headerLine);
+            bool headerIsBareKeyword = string.Equals(headerKeyword, "GET", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(headerKeyword, "SET", StringComparison.OrdinalIgnoreCase);
+            i++;
+
+            var declLines = new List<string>();
+            if (!headerIsBareKeyword)
+            {
+                declLines.Add(headerLine);
+            }
+
+            // A standalone access-modifier line can precede the VAR block - confirmed live for
+            // Get/Set, which (unlike Method/Property) have no header text of their own to carry it,
+            // so it appears as its own line instead. Without this, it fell through to being treated
+            // as implementation content instead of declaration - a real bug, not just cosmetic: it
+            // meant DeclarationText ended up empty and the VAR block landed in ImplementationText,
+            // which TwinCAT would reject at build time even though CreateChild/property-set here
+            // don't validate immediately.
+            if (i < lines.Length && AccessModifiers.Contains(lines[i].Trim()))
+            {
+                declLines.Add(lines[i]);
+                i++;
+            }
+
+            while (i < lines.Length && IsVarSectionStart(lines[i]))
+            {
+                declLines.Add(lines[i]);
+                i++;
+                while (i < lines.Length && !IsEndVarLine(lines[i]))
+                {
+                    declLines.Add(lines[i]);
+                    i++;
+                }
+
+                if (i < lines.Length)
+                {
+                    declLines.Add(lines[i]); // the END_VAR line itself
+                    i++;
+                }
+            }
+
+            HashSet<string> validChildren = ValidChildHeaders.TryGetValue(headerKeyword ?? "", out HashSet<string> vc) ? vc : NoChildHeaders;
+            var implLines = new List<string>();
+            var children = new List<ParsedPouSection>();
+
+            while (i < lines.Length && !IsClosingLine(lines[i]))
+            {
+                if (IsHeaderLine(lines[i]))
+                {
+                    string childKeyword = ExtractHeaderKeyword(lines[i]);
+                    if (validChildren.Contains(childKeyword ?? ""))
+                    {
+                        children.Add(ParseOneSection(lines, ref i));
+                        continue;
+                    }
+
+                    // Not a valid child of this construct - stop here; the caller is expecting
+                    // either its own closing line or a sibling/outer header at this position.
+                    break;
+                }
+
+                implLines.Add(lines[i]);
+                i++;
+            }
+
+            if (i < lines.Length && IsClosingLine(lines[i]))
+            {
+                i++; // consume the END_XXX terminator itself - not part of the implementation text
+            }
+
+            return new ParsedPouSection
+            {
+                HeaderKeyword = headerKeyword,
+                Name = name,
+                Declaration = string.Join("\n", declLines).TrimEnd(),
+                Implementation = string.Join("\n", implLines).Trim(),
+                Children = children
+            };
         }
 
         // --- Properties (subtype 611, TREEITEMTYPE_PLCPROP) - children of a FunctionBlock POU.
