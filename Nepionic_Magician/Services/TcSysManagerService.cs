@@ -328,6 +328,12 @@ namespace Nepionic_Magician.Services
                     "INVALID_BUILD_TARGET");
             }
 
+            // Snapshot the Error List *before* building - it also accumulates unrelated,
+            // non-build entries (e.g. TwinCAT system/license messages from a prior activation) that
+            // EnvDTE gives us no way to clear, and those would otherwise be misreported as failures
+            // of this build forever after. Only entries that weren't already present go into the result.
+            HashSet<string> preExisting = SnapshotErrorDescriptions();
+
             SolutionBuild solutionBuild = _dte.Solution.SolutionBuild;
             switch (target)
             {
@@ -343,7 +349,7 @@ namespace Nepionic_Magician.Services
                     break;
             }
 
-            return CollectBuildResult(target, null);
+            return CollectBuildResult(target, null, preExisting);
         }
 
         /// <summary>
@@ -664,18 +670,45 @@ namespace Nepionic_Magician.Services
         }
 
         /// <summary>
+        /// Captures the Description of every item currently in the Error List, so a caller can build
+        /// something (e.g. ITcPlcProject.CompileProject()) and then pass this snapshot to
+        /// DescribeBuildResultAsync to report only what's new. Must be called before the build starts.
+        /// </summary>
+        public async Task<HashSet<string>> CaptureErrorSnapshotAsync()
+        {
+            await EnsureConnectedAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            return SnapshotErrorDescriptions();
+        }
+
+        /// <summary>
         /// Reads the current Error List into a BuildResponse without triggering a build - used by
         /// TcPlcService.BuildAsync after calling ITcPlcProject.CompileProject() directly, so both
         /// solution-level and PLC-project-level builds report errors/warnings identically.
         /// </summary>
-        public async Task<BuildResponse> DescribeBuildResultAsync(string target, string projectName)
+        public async Task<BuildResponse> DescribeBuildResultAsync(string target, string projectName, HashSet<string> preExisting = null)
         {
             await EnsureConnectedAsync();
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            return CollectBuildResult(target, projectName);
+            return CollectBuildResult(target, projectName, preExisting);
         }
 
-        private BuildResponse CollectBuildResult(string target, string projectName)
+        /// <summary>Main-thread only. Description text embeds a live timestamp for every message
+        /// TwinCAT itself adds (build diagnostics, system/license notices), so it's a reliable dedupe
+        /// key even across repeated identical-looking failures.</summary>
+        private HashSet<string> SnapshotErrorDescriptions()
+        {
+            var descriptions = new HashSet<string>();
+            ErrorItems errorItems = _dte.ToolWindows.ErrorList.ErrorItems;
+            for (int i = 1; i <= errorItems.Count; i++)
+            {
+                descriptions.Add(errorItems.Item(i).Description);
+            }
+
+            return descriptions;
+        }
+
+        private BuildResponse CollectBuildResult(string target, string projectName, HashSet<string> preExisting = null)
         {
             var response = new BuildResponse
             {
@@ -690,6 +723,11 @@ namespace Nepionic_Magician.Services
             for (int i = 1; i <= errorItems.Count; i++)
             {
                 ErrorItem item = errorItems.Item(i);
+                if (preExisting != null && preExisting.Contains(item.Description))
+                {
+                    continue;
+                }
+
                 bool isWarning = item.ErrorLevel == vsBuildErrorLevel.vsBuildErrorLevelMedium;
                 if (isWarning)
                 {

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.Shell;
 using Nepionic_Magician.Api;
@@ -177,6 +178,9 @@ namespace Nepionic_Magician.Services
                 plcProject = fallbackProject;
             }
 
+            HashSet<string> preExisting = await _sysManagerService.CaptureErrorSnapshotAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
             try
             {
                 plcProject.CompileProject();
@@ -186,7 +190,7 @@ namespace Nepionic_Magician.Services
                 throw new ApiException("PLC project build failed: " + ex.Message, "BUILD_FAILED");
             }
 
-            return await _sysManagerService.DescribeBuildResultAsync(target, plcName);
+            return await _sysManagerService.DescribeBuildResultAsync(target, plcName, preExisting);
         }
     }
 }

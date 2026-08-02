@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Management;
 using System.Threading.Tasks;
+using Microsoft.Win32;
 using Nepionic_Magician.Api;
 using Nepionic_Magician.Dtos;
 
@@ -41,6 +42,23 @@ namespace Nepionic_Magician.Services
                 // -i path" semantics (default AmsNetId derivation) are unresolved from documentation -
                 // requiring an explicit AmsNetId sidesteps the question entirely.
                 throw new ApiException("Body field 'amsNetId' is required.", "AMS_NETID_REQUIRED");
+            }
+
+            // Confirmed via live testing: a UmRT started under this machine's own registered AmsNetId
+            // isn't treated as a distinct target - ITcSysManager3.ActivateConfiguration() collapses it
+            // into "<Local>" (hard-realtime) instead, which then fails outright on any system without
+            // hardware-assisted virtualization (e.g. most VMs), even though the UmRT itself is running
+            // fine. Reject the collision up front rather than let it surface as a confusing COM error
+            // three calls later.
+            string localAmsNetId = GetLocalAmsNetId();
+            if (localAmsNetId != null && string.Equals(request.AmsNetId, localAmsNetId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ApiException(
+                    $"AmsNetId '{request.AmsNetId}' is this machine's own registered local identity. Using it for a " +
+                    "usermode runtime makes TwinCAT's target resolution collapse it into <Local> (hard-realtime) " +
+                    "instead of this named runtime. Pick a distinct AmsNetId - e.g. " +
+                    $"'{SuggestAlternateAmsNetId(localAmsNetId)}'.",
+                    "AMS_NETID_COLLIDES_WITH_LOCAL");
             }
 
             if (!File.Exists(ExePath))
@@ -170,6 +188,43 @@ namespace Nepionic_Magician.Services
             }
 
             return (0, null);
+        }
+
+        /// <summary>Reads this machine's own AmsNetId from the registry (the identity "&lt;Local&gt;"
+        /// resolves to), or null if it can't be determined - the collision check is skipped rather
+        /// than block runtime startup in that case.</summary>
+        private static string GetLocalAmsNetId()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Beckhoff\TwinCAT3\System"))
+                {
+                    if (key?.GetValue("AmsNetId") is byte[] bytes && bytes.Length == 6)
+                    {
+                        return string.Join(".", bytes);
+                    }
+                }
+            }
+            catch
+            {
+                // best-effort
+            }
+
+            return null;
+        }
+
+        /// <summary>Bumps the AMS port octet (5th of 6) so the suggested id can't collide with
+        /// the local one - purely a convenience hint in the error message, not validated further.</summary>
+        private static string SuggestAlternateAmsNetId(string amsNetId)
+        {
+            string[] parts = amsNetId.Split('.');
+            if (parts.Length == 6 && byte.TryParse(parts[4], out byte port))
+            {
+                parts[4] = (port + 1).ToString();
+                return string.Join(".", parts);
+            }
+
+            return amsNetId;
         }
 
         private static void CopyDirectoryRecursive(string sourceDir, string destDir)
