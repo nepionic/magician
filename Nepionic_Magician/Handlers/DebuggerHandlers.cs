@@ -25,6 +25,13 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(new { action, result });
             });
 
+            router.Register("POST", Base + "/cds-command", async ctx =>
+            {
+                string name = ctx.Query("name");
+                CdsCommandResponse result = await debugger.TryExecCdsCommandAsync(name);
+                return ApiResult.Ok(result);
+            });
+
             router.Register("GET", Base + "/open-document", async ctx =>
             {
                 string path = ctx.Query("path");

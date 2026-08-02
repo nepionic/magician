@@ -23,6 +23,12 @@ namespace Nepionic_Magician.Dtos
         public string Text { get; set; }
     }
 
+    public sealed class CdsCommandResponse
+    {
+        public string Command { get; set; }
+        public string Guid { get; set; }
+    }
+
     public sealed class AssemblyInfoResponse
     {
         public string TypeFullName { get; set; }

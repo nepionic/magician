@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using EnvDTE;
 using EnvDTE80;
@@ -23,6 +25,84 @@ namespace Nepionic_Magician.Services
         public TcDebuggerService(TcSysManagerService sysManagerService)
         {
             _sysManagerService = sysManagerService;
+        }
+
+        /// <summary>
+        /// GUIDs for Beckhoff.TwinCAT.VS.CDSCmdGuids (internal type in TwinCATPlcControlx64.dll,
+        /// decompiled via ilspycmd) - the actual command identifiers the CoDeSys engine's
+        /// ICommandManager dispatches on. CDSCmdTools.Exec(Guid) is PUBLIC (only the containing class
+        /// is internal), so it's invokable via reflection without needing NonPublic binding - this
+        /// lets us drive the exact same command path a real gutter click/menu action would use,
+        /// entirely in-process, no GUI needed. UNVERIFIED for anything beyond ToggleBreakpointCommand
+        /// as of this writing - confirmed live via cdb/SOS that CDSCmdTools.Exec(Guid) is really what
+        /// gets called when a breakpoint is toggled in the editor, and that it's reachable this way.
+        /// </summary>
+        private static readonly Dictionary<string, Guid> CdsCommandGuids = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ToggleBreakpointCommand"] = new Guid("16992649-CE8C-42ab-8650-1FC941F95AFE"),
+            ["NewBreakpointCommand"] = new Guid("48764EE6-13FC-4fbb-9D39-A0ACC26FBF41"),
+            ["StepIntoCommand"] = new Guid("12289edb-4f13-400c-9e9d-35aa46946c51"),
+            ["StepOverCommand"] = new Guid("0e79e9b0-7516-456f-b201-c056a02c4876"),
+            ["StepOutCommand"] = new Guid("417B5C5C-2BB4-4eb6-B19D-4513281BACB0"),
+            ["RunToCursorCommand"] = new Guid("3040e1af-a3d0-444f-8905-db5643f7bfbc"),
+            ["SetNextStatementCommand"] = new Guid("d7690922-1594-4dfa-8260-8a14213cf7f2"),
+            ["ShowCurrentStatementCommand"] = new Guid("0D232328-C966-41a2-9869-B86ED063B225"),
+            ["ViewBreakpointsCommand"] = new Guid("8008CD5A-234D-49f6-B2FC-9F6C5D6C87A7"),
+            ["ViewCallstackCommand"] = new Guid("E4B1FA4F-62FD-4972-9242-43F6828A3EBB"),
+            ["BreakpointsNewDataBreakpointCommand"] = new Guid("a7189c5b-c8da-42c5-8e21-903286a5d471"),
+            ["LoginActiveApplicationCommand"] = new Guid("C7A2DCEA-D175-45b1-A85B-4D589BCDBCBE"),
+            ["LogoutActiveApplicationCommand"] = new Guid("87CF633B-C70D-4e11-B40A-61BD7008FC78"),
+            ["StartActiveApplicationCommand"] = new Guid("b534bc77-e731-47a3-8a5e-93c57ed3e2a2"),
+            ["StopActiveApplicationCommand"] = new Guid("fd2ae898-05a5-478c-9b31-20c0c112cab1"),
+            ["ResetColdActiveApplicationCommand"] = new Guid("c25ccb8f-a743-4cbb-9ff9-697838f49e62"),
+            ["ResetOriginActiveApplicationCommand"] = new Guid("ecc6fbeb-d37f-4171-887b-c07635bb6302"),
+        };
+
+        public async Task<CdsCommandResponse> TryExecCdsCommandAsync(string commandName)
+        {
+            if (string.IsNullOrWhiteSpace(commandName) || !CdsCommandGuids.TryGetValue(commandName, out Guid cmdGuid))
+            {
+                throw new ApiException(
+                    $"Unknown command '{commandName}'. Known: {string.Join(", ", CdsCommandGuids.Keys)}",
+                    "UNKNOWN_CDS_COMMAND");
+            }
+
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            Assembly plcControlAssembly = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "TwinCATPlcControlx64", StringComparison.OrdinalIgnoreCase));
+            if (plcControlAssembly == null)
+            {
+                throw new ApiException(
+                    "TwinCATPlcControlx64 assembly is not loaded in this process yet - open any PLC POU first so it gets loaded.",
+                    "PLC_CONTROL_ASSEMBLY_NOT_LOADED");
+            }
+
+            Type cdsCmdToolsType = plcControlAssembly.GetType("Beckhoff.TwinCAT.VS.CDSCmdTools");
+            if (cdsCmdToolsType == null)
+            {
+                throw new ApiException("Type Beckhoff.TwinCAT.VS.CDSCmdTools not found.", "CDS_TYPE_NOT_FOUND");
+            }
+
+            MethodInfo execMethod = cdsCmdToolsType.GetMethod(
+                "Exec", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(Guid) }, null);
+            if (execMethod == null)
+            {
+                throw new ApiException("Method CDSCmdTools.Exec(Guid) not found.", "CDS_METHOD_NOT_FOUND");
+            }
+
+            try
+            {
+                execMethod.Invoke(null, new object[] { cmdGuid });
+            }
+            catch (TargetInvocationException ex)
+            {
+                throw new ApiException(
+                    "CDSCmdTools.Exec threw: " + (ex.InnerException?.Message ?? ex.Message),
+                    "CDS_EXEC_FAILED");
+            }
+
+            return new CdsCommandResponse { Command = commandName, Guid = cmdGuid.ToString() };
         }
 
         private async Task<Debugger2> GetDebuggerAsync()
