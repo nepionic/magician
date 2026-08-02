@@ -60,6 +60,33 @@ namespace Nepionic_Magician.Dtos
         public string SubTypeName { get; set; }
     }
 
+    // --- Properties (TREEITEMTYPE_PLCPROP, subtype 611) - children of a FunctionBlock POU,
+    // themselves containing Get/Set accessor children. Diagnostic child-listing on the response is
+    // deliberate while this is still being empirically verified. ---
+
+    public sealed class CreatePropertyRequest
+    {
+        public string Name { get; set; }
+        public string Type { get; set; }
+    }
+
+    public sealed class CreatePropertyResponse
+    {
+        public string Name { get; set; }
+        public string Path { get; set; }
+        public string SubTypeName { get; set; }
+        public List<string> Children { get; set; } = new List<string>();
+    }
+
+    /// <summary>Get/Set accessors don't auto-create under a new Property (confirmed live) - each
+    /// needs its own explicit creation call.</summary>
+    public sealed class CreatePropertyAccessorResponse
+    {
+        public string Name { get; set; }
+        public string Path { get; set; }
+        public string SubTypeName { get; set; }
+    }
+
     /// <summary>Plain-text source view of a POU (Declaration + Implementation, plus each Method's
     /// own Declaration + Implementation for a FunctionBlock) - a human-readable "single file"
     /// rendering, as opposed to GetProjectRawXmlAsync's TwinCAT XML/CDATA dump.</summary>

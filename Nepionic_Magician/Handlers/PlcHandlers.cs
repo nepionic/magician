@@ -128,6 +128,24 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(result);
             });
 
+            router.Register("POST", Base + "/{plcName}/pous/{name}/properties", async ctx =>
+            {
+                CreatePropertyResponse result = await code.CreatePropertyAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), ctx.ReadBody<CreatePropertyRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/pous/{name}/properties/{propertyName}/get", async ctx =>
+            {
+                CreatePropertyAccessorResponse result = await code.CreatePropertyAccessorAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.RouteParams["propertyName"], ctx.Query("folderPath"), "Get");
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/pous/{name}/properties/{propertyName}/set", async ctx =>
+            {
+                CreatePropertyAccessorResponse result = await code.CreatePropertyAccessorAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.RouteParams["propertyName"], ctx.Query("folderPath"), "Set");
+                return ApiResult.Ok(result);
+            });
+
             // --- GVLs ---
 
             router.Register("POST", Base + "/{plcName}/gvls", async ctx =>

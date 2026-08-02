@@ -648,6 +648,91 @@ namespace Nepionic_Magician.Services
             return sections;
         }
 
+        // --- Properties (subtype 611, TREEITEMTYPE_PLCPROP) - children of a FunctionBlock POU.
+        // UNVERIFIED until live-tested: correct vInfo, and whether CreateChild auto-creates Get/Set
+        // accessor children or whether those need their own separate creation call - the Children
+        // list on the response is a deliberate diagnostic for this while it's being worked out. ---
+
+        public async Task<CreatePropertyResponse> CreatePropertyAsync(string plcName, string pouName, string folderPath, CreatePropertyRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem pouItem = await ResolveItemAsync(plcName, pouName, folderPath, "POUs");
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            object vInfo = string.IsNullOrWhiteSpace(request.Type) ? null : (object)request.Type;
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = pouItem.CreateChild(request.Name, 611 /* TREEITEMTYPE_PLCPROP */, "", vInfo);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create property: " + ex.Message, "PROPERTY_CREATE_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            var children = new List<string>();
+            for (int i = 1; i <= newItem.ChildCount; i++)
+            {
+                ITcSmTreeItem child = newItem.Child[i];
+                children.Add($"{child.Name} ({SafeSubTypeName(child)})");
+            }
+
+            return new CreatePropertyResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem),
+                Children = children
+            };
+        }
+
+        /// <summary>
+        /// Creates the Get or Set accessor under an existing Property - confirmed live these do NOT
+        /// auto-create when the Property itself is created. "Get"/"Set" are used as the literal
+        /// child names, matching what the TwinCAT IDE itself calls them.
+        /// </summary>
+        public async Task<CreatePropertyAccessorResponse> CreatePropertyAccessorAsync(string plcName, string pouName, string propertyName, string folderPath, string kind)
+        {
+            ITcSmTreeItem pouItem = await ResolveItemAsync(plcName, pouName, folderPath, "POUs");
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem propertyItem = TryLookupChild(pouItem, propertyName);
+            if (propertyItem == null)
+            {
+                throw new ApiException($"Property '{propertyName}' not found under '{pouItem.PathName}'.", "PROPERTY_NOT_FOUND");
+            }
+
+            int subType = string.Equals(kind, "Get", StringComparison.OrdinalIgnoreCase)
+                ? 613 /* TREEITEMTYPE_PLCPROPGET */
+                : 614 /* TREEITEMTYPE_PLCPROPSET */;
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = propertyItem.CreateChild(kind, subType, "", null);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException($"Failed to create {kind} accessor: " + ex.Message, "ACCESSOR_CREATE_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreatePropertyAccessorResponse
+            {
+                Name = kind,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
         // --- GVL ---
 
         public async Task<CreateGvlResponse> CreateGvlAsync(string plcName, CreateGvlRequest request)
