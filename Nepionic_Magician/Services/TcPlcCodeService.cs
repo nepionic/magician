@@ -340,6 +340,261 @@ namespace Nepionic_Magician.Services
             return new SetPouCodeResponse { Path = SafePathName(item), Updated = updated };
         }
 
+        // --- Methods (TREEITEMTYPE_PLCMETHOD, subtype 609) - children of a FunctionBlock POU.
+        // UNVERIFIED until live-tested: whether a returnType-less method accepts null vInfo the
+        // same way Program/FunctionBlock POUs do, or needs the empty-string treatment Function
+        // needed instead - same class of per-type quirk already seen for DUT/Interface/POU. ---
+
+        public async Task<CreateMethodResponse> CreateMethodAsync(string plcName, string pouName, string folderPath, CreateMethodRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem pouItem = await ResolveItemAsync(plcName, pouName, folderPath, "POUs");
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            string declaration = !string.IsNullOrWhiteSpace(request.Declaration)
+                ? request.Declaration
+                : BuildDefaultMethodDeclaration(request.Name, request.ReturnType);
+
+            object vInfo = string.IsNullOrWhiteSpace(request.ReturnType) ? null : (object)request.ReturnType;
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = pouItem.CreateChild(request.Name, 609 /* TREEITEMTYPE_PLCMETHOD */, "", vInfo);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create method: " + ex.Message, "METHOD_CREATE_FAILED");
+            }
+
+            if (newItem is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = declaration;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.Implementation) && newItem is ITcPlcImplementation impl)
+            {
+                impl.ImplementationText = request.Implementation;
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreateMethodResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
+        private static string BuildDefaultMethodDeclaration(string name, string returnType)
+        {
+            return string.IsNullOrWhiteSpace(returnType)
+                ? $"METHOD {name}\nVAR_INPUT\nEND_VAR"
+                : $"METHOD {name} : {returnType}\nVAR_INPUT\nEND_VAR";
+        }
+
+        /// <summary>
+        /// Plain-text "single file" view of a POU: Declaration + Implementation, plus (for a
+        /// FunctionBlock) each Method's own Declaration + Implementation - the same shape a
+        /// developer would see reading the actual source, as opposed to GetProjectRawXmlAsync's
+        /// TwinCAT XML/CDATA dump.
+        /// </summary>
+        public async Task<PouSourceResponse> GetPouSourceAsync(string plcName, string name, string folderPath)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "POUs");
+
+            var parts = new List<string>();
+            AppendSourcePart(parts, item);
+
+            for (int i = 1; i <= item.ChildCount; i++)
+            {
+                ITcSmTreeItem child = item.Child[i];
+                if (SafeSubTypeName(child) == "TREEITEMTYPE_PLCMETHOD")
+                {
+                    AppendSourcePart(parts, child);
+                }
+            }
+
+            return new PouSourceResponse { Path = SafePathName(item), Source = string.Join("\n\n", parts) };
+        }
+
+        private static void AppendSourcePart(List<string> parts, ITcSmTreeItem item)
+        {
+            string declaration = (item as ITcPlcDeclaration)?.DeclarationText ?? "";
+            string implementation = (item as ITcPlcImplementation)?.ImplementationText;
+
+            string part = string.IsNullOrWhiteSpace(implementation)
+                ? declaration
+                : declaration + "\n\n" + implementation;
+
+            parts.Add(part);
+        }
+
+        /// <summary>
+        /// Reverse of GetPouSourceAsync: parses a single plain-text blob back into per-item
+        /// Declaration/Implementation. Splits on header lines (PROGRAM/FUNCTION_BLOCK/FUNCTION/
+        /// METHOD); within each section, the declaration is the contiguous run of VAR*/END_VAR
+        /// blocks immediately after the header, and everything after that (until the next header or
+        /// end of text) is the implementation. The first section is the POU itself; any further
+        /// sections must be METHOD and are matched by name against EXISTING method children - this
+        /// does not create new methods (use POST .../methods first).
+        /// </summary>
+        public async Task<SetPouSourceResponse> SetPouSourceAsync(string plcName, string name, string folderPath, SetPouSourceRequest request)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "POUs");
+
+            List<ParsedPouSection> sections = ParsePouSource(request.Source);
+            if (sections.Count == 0)
+            {
+                throw new ApiException(
+                    "No PROGRAM/FUNCTION_BLOCK/FUNCTION/METHOD header line found in source.", "SOURCE_PARSE_FAILED");
+            }
+
+            var updated = new List<string>();
+            ApplySection(item, sections[0], "Declaration", "Implementation", updated);
+
+            for (int i = 1; i < sections.Count; i++)
+            {
+                ParsedPouSection section = sections[i];
+                ITcSmTreeItem methodItem = TryLookupChild(item, section.Name);
+                if (methodItem == null)
+                {
+                    throw new ApiException(
+                        $"Method '{section.Name}' not found under '{item.PathName}' - create it first via POST .../methods.",
+                        "METHOD_NOT_FOUND");
+                }
+
+                ApplySection(methodItem, section, $"Method:{section.Name}:Declaration", $"Method:{section.Name}:Implementation", updated);
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new SetPouSourceResponse { Path = SafePathName(item), Updated = updated };
+        }
+
+        private static void ApplySection(ITcSmTreeItem item, ParsedPouSection section, string declLabel, string implLabel, List<string> updated)
+        {
+            if (item is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = section.Declaration;
+                updated.Add(declLabel);
+            }
+
+            if (item is ITcPlcImplementation impl)
+            {
+                impl.ImplementationText = section.Implementation;
+                updated.Add(implLabel);
+            }
+        }
+
+        private sealed class ParsedPouSection
+        {
+            public string Name;
+            public string Declaration;
+            public string Implementation;
+        }
+
+        private static readonly HashSet<string> VarSectionKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT", "VAR_TEMP", "VAR_STAT",
+            "VAR_GLOBAL", "VAR_EXTERNAL", "VAR_INST", "VAR_ACCESS", "VAR_CONFIG"
+        };
+
+        private static bool IsHeaderLine(string line)
+        {
+            string trimmed = line.TrimStart();
+            return trimmed.StartsWith("PROGRAM ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("FUNCTION_BLOCK ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("FUNCTION ", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith("METHOD ", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ExtractHeaderName(string line)
+        {
+            string[] tokens = line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            return tokens.Length >= 2 ? tokens[1] : null;
+        }
+
+        private static bool IsVarSectionStart(string line)
+        {
+            string trimmed = line.Trim();
+            int spaceIdx = trimmed.IndexOfAny(new[] { ' ', '\t' });
+            string keyword = spaceIdx >= 0 ? trimmed.Substring(0, spaceIdx) : trimmed;
+            return VarSectionKeywords.Contains(keyword);
+        }
+
+        private static bool IsEndVarLine(string line)
+        {
+            return line.Trim().StartsWith("END_VAR", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static List<ParsedPouSection> ParsePouSource(string source)
+        {
+            var sections = new List<ParsedPouSection>();
+            if (string.IsNullOrWhiteSpace(source))
+            {
+                return sections;
+            }
+
+            string[] lines = source.Replace("\r\n", "\n").Split('\n');
+            int i = 0;
+            while (i < lines.Length)
+            {
+                while (i < lines.Length && !IsHeaderLine(lines[i]))
+                {
+                    i++;
+                }
+
+                if (i >= lines.Length)
+                {
+                    break;
+                }
+
+                string headerLine = lines[i];
+                string name = ExtractHeaderName(headerLine);
+                i++;
+
+                var declLines = new List<string> { headerLine };
+                while (i < lines.Length && IsVarSectionStart(lines[i]))
+                {
+                    declLines.Add(lines[i]);
+                    i++;
+                    while (i < lines.Length && !IsEndVarLine(lines[i]))
+                    {
+                        declLines.Add(lines[i]);
+                        i++;
+                    }
+
+                    if (i < lines.Length)
+                    {
+                        declLines.Add(lines[i]); // the END_VAR line itself
+                        i++;
+                    }
+                }
+
+                var implLines = new List<string>();
+                while (i < lines.Length && !IsHeaderLine(lines[i]))
+                {
+                    implLines.Add(lines[i]);
+                    i++;
+                }
+
+                sections.Add(new ParsedPouSection
+                {
+                    Name = name,
+                    Declaration = string.Join("\n", declLines).TrimEnd(),
+                    Implementation = string.Join("\n", implLines).Trim()
+                });
+            }
+
+            return sections;
+        }
+
         // --- GVL ---
 
         public async Task<CreateGvlResponse> CreateGvlAsync(string plcName, CreateGvlRequest request)

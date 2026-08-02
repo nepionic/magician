@@ -1,3 +1,4 @@
+using System;
 using Nepionic_Magician.Api;
 using Nepionic_Magician.Dtos;
 using Nepionic_Magician.Http;
@@ -98,6 +99,32 @@ namespace Nepionic_Magician.Handlers
             {
                 SetPouCodeRequest req = ctx.ReadBody<SetPouCodeRequest>();
                 SetPouCodeResponse result = await code.SetPouCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/pous/{name}/methods", async ctx =>
+            {
+                CreateMethodResponse result = await code.CreateMethodAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), ctx.ReadBody<CreateMethodRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/pous/{name}/source", async ctx =>
+            {
+                PouSourceResponse result = await code.GetPouSourceAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"));
+
+                if (string.Equals(ctx.Query("format"), "text", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.WriteRawText("// " + result.Path + "\n\n" + result.Source);
+                    return ApiResult.Ok(result);
+                }
+
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/pous/{name}/source", async ctx =>
+            {
+                SetPouSourceRequest req = ctx.ReadBody<SetPouSourceRequest>();
+                SetPouSourceResponse result = await code.SetPouSourceAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
                 return ApiResult.Ok(result);
             });
 

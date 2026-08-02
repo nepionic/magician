@@ -43,6 +43,47 @@ namespace Nepionic_Magician.Dtos
         public List<string> Updated { get; set; } = new List<string>();
     }
 
+    // --- Methods (TREEITEMTYPE_PLCMETHOD, subtype 609) - children of a FunctionBlock POU ---
+
+    public sealed class CreateMethodRequest
+    {
+        public string Name { get; set; }
+        public string ReturnType { get; set; }
+        public string Declaration { get; set; }
+        public string Implementation { get; set; }
+    }
+
+    public sealed class CreateMethodResponse
+    {
+        public string Name { get; set; }
+        public string Path { get; set; }
+        public string SubTypeName { get; set; }
+    }
+
+    /// <summary>Plain-text source view of a POU (Declaration + Implementation, plus each Method's
+    /// own Declaration + Implementation for a FunctionBlock) - a human-readable "single file"
+    /// rendering, as opposed to GetProjectRawXmlAsync's TwinCAT XML/CDATA dump.</summary>
+    public sealed class PouSourceResponse
+    {
+        public string Path { get; set; }
+        public string Source { get; set; }
+    }
+
+    /// <summary>Reverse of PouSourceResponse - a single plain-text "file" that gets parsed back into
+    /// the POU's own Declaration/Implementation plus, for a FunctionBlock, each named Method's own
+    /// Declaration/Implementation (matched against EXISTING method children - does not create new
+    /// ones; create those first via POST .../methods).</summary>
+    public sealed class SetPouSourceRequest
+    {
+        public string Source { get; set; }
+    }
+
+    public sealed class SetPouSourceResponse
+    {
+        public string Path { get; set; }
+        public List<string> Updated { get; set; } = new List<string>();
+    }
+
     public sealed class CreateGvlRequest
     {
         public string Name { get; set; }

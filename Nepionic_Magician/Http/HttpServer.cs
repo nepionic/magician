@@ -130,6 +130,7 @@ namespace Nepionic_Magician.Http
             string path = ctx.Request.Url.AbsolutePath + ctx.Request.Url.Query;
             ApiResult result;
             int statusCode;
+            RouteContext routeContext = null;
 
             try
             {
@@ -143,7 +144,7 @@ namespace Nepionic_Magician.Http
                 }
 
                 string body = await ReadBodyAsync(ctx.Request).ConfigureAwait(false);
-                var routeContext = new RouteContext(ctx, route.Params, body);
+                routeContext = new RouteContext(ctx, route.Params, body);
                 result = await route.Handler(routeContext).ConfigureAwait(false);
                 statusCode = result.Success ? 200 : 502;
             }
@@ -158,7 +159,13 @@ namespace Nepionic_Magician.Http
                 statusCode = 500;
             }
 
-            WriteResponse(ctx, statusCode, result);
+            // A handler may have already written its own raw response (e.g. WriteRawText for a
+            // plain-text view) - don't double-write the JSON envelope on top of it.
+            if (routeContext == null || !routeContext.ResponseHandled)
+            {
+                WriteResponse(ctx, statusCode, result);
+            }
+
             LogRequest(method, path, statusCode);
         }
 
