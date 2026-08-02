@@ -33,22 +33,105 @@ namespace Nepionic_Magician.Services
             _sysManagerService = sysManagerService;
         }
 
-        private static ITcSmTreeItem ResolveFolder(ITcSmTreeItem plcInstance, string folderName)
+        /// <summary>
+        /// Splits a '/'-delimited relative path and walks it from <paramref name="root"/>, resolving
+        /// each segment via LookupChild. Used for GET/PUT (locate an existing item) - throws
+        /// FOLDER_NOT_FOUND on any missing segment rather than the old ResolveFolder's silent
+        /// fallback to the project root (a real bug: after a folder is renamed/moved, every
+        /// subsequent GET/PUT against its old name used to silently search the wrong place).
+        /// <paramref name="defaultFolderName"/> is used when <paramref name="folderPath"/> is
+        /// omitted/blank, preserving the original single-conventional-folder behavior as the default.
+        /// </summary>
+        /// <summary>
+        /// LookupChild throws rather than returning null on a miss for at least some node types
+        /// (confirmed live testing this session - the project-root-level lookup for an
+        /// always-present "DUTs" folder threw "Child not found 'DUTs'!" instead of returning null,
+        /// matching the same behavior TryLinkPouToTask above already had to work around for task
+        /// nodes). Treat any exception here as "not found" uniformly rather than trusting a null
+        /// return, which may never actually happen in practice.
+        /// </summary>
+        private static ITcSmTreeItem TryLookupChild(ITcSmTreeItem parent, string name)
         {
-            ITcSmTreeItem folder = plcInstance.LookupChild(folderName);
-            return folder ?? plcInstance;
+            try
+            {
+                return parent.LookupChild(name);
+            }
+            catch
+            {
+                return null;
+            }
         }
 
-        private async Task<ITcSmTreeItem> ResolveItemAsync(string folderName, string name, string plcName)
+        private static ITcSmTreeItem ResolveFolderPath(ITcSmTreeItem root, string folderPath, string defaultFolderName)
+        {
+            string effectivePath = string.IsNullOrWhiteSpace(folderPath) ? defaultFolderName : folderPath;
+            if (string.IsNullOrWhiteSpace(effectivePath))
+            {
+                return root;
+            }
+
+            ITcSmTreeItem current = root;
+            foreach (string segment in effectivePath.Split('/').Select(s => s.Trim()).Where(s => s.Length > 0))
+            {
+                ITcSmTreeItem next = TryLookupChild(current, segment);
+                if (next == null)
+                {
+                    throw new ApiException($"Folder '{segment}' not found under '{current.PathName}'.", "FOLDER_NOT_FOUND");
+                }
+
+                current = next;
+            }
+
+            return current;
+        }
+
+        /// <summary>
+        /// Same relative-path walk as <see cref="ResolveFolderPath"/>, but for POST creates: any
+        /// missing segment is auto-created as a folder (subtype 601, TREEITEMTYPE_PLCFOLDER) instead
+        /// of throwing - mkdir-p semantics. This is what replaces ResolveFolder's silent
+        /// fallback-to-root: omitting FolderPath now resolves (and creates, if necessary) the real
+        /// conventional folder instead of silently misplacing the new item at the project root.
+        /// </summary>
+        private static ITcSmTreeItem ResolveOrCreateFolderPath(ITcSmTreeItem root, string folderPath, string defaultFolderName)
+        {
+            string effectivePath = string.IsNullOrWhiteSpace(folderPath) ? defaultFolderName : folderPath;
+            if (string.IsNullOrWhiteSpace(effectivePath))
+            {
+                return root;
+            }
+
+            ITcSmTreeItem current = root;
+            foreach (string segment in effectivePath.Split('/').Select(s => s.Trim()).Where(s => s.Length > 0))
+            {
+                ITcSmTreeItem next = TryLookupChild(current, segment);
+                if (next == null)
+                {
+                    try
+                    {
+                        next = current.CreateChild(segment, 601 /* TREEITEMTYPE_PLCFOLDER */, "", null);
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new ApiException($"Failed to create folder '{segment}': {ex.Message}", "FOLDER_CREATE_FAILED");
+                    }
+                }
+
+                current = next;
+            }
+
+            return current;
+        }
+
+        private async Task<ITcSmTreeItem> ResolveItemAsync(string plcName, string name, string folderPath, string defaultFolderName)
         {
             ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
 
-            ITcSmTreeItem folder = ResolveFolder(plcInstance, folderName);
-            ITcSmTreeItem item = folder.LookupChild(name);
+            ITcSmTreeItem folder = ResolveFolderPath(plcInstance, folderPath, defaultFolderName);
+            ITcSmTreeItem item = TryLookupChild(folder, name);
             if (item == null)
             {
-                throw new ApiException($"'{name}' not found under {folderName}.", "ITEM_NOT_FOUND");
+                throw new ApiException($"'{name}' not found under {folder.PathName}.", "ITEM_NOT_FOUND");
             }
 
             return item;
@@ -90,15 +173,18 @@ namespace Nepionic_Magician.Services
             int subType;
             switch (request.Type)
             {
-                case "Program": subType = 604; break;
-                case "FunctionBlock": subType = 602; break;
+                // Confirmed via reflection over the real TCatSysManagerLib.TREEITEMTYPES enum:
+                // TREEITEMTYPE_PLCPOUPROG=602, TREEITEMTYPE_PLCPOUFB=604 - Program/FunctionBlock
+                // were swapped in the original (untrusted-source) values.
+                case "Program": subType = 602; break;
+                case "FunctionBlock": subType = 604; break;
                 case "Function": subType = 603; break;
                 default: throw new ApiException("type must be 'Program', 'FunctionBlock', or 'Function'.", "INVALID_POU_TYPE");
             }
 
             ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            ITcSmTreeItem pouFolder = ResolveFolder(plcInstance, "POUs");
+            ITcSmTreeItem pouFolder = ResolveOrCreateFolderPath(plcInstance, request.FolderPath, "POUs");
 
             string declaration = !string.IsNullOrWhiteSpace(request.Declaration)
                 ? request.Declaration
@@ -218,9 +304,9 @@ namespace Nepionic_Magician.Services
             }
         }
 
-        public async Task<PouCodeResponse> GetPouCodeAsync(string plcName, string name)
+        public async Task<PouCodeResponse> GetPouCodeAsync(string plcName, string name, string folderPath)
         {
-            ITcSmTreeItem item = await ResolveItemAsync("POUs", name, plcName);
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "POUs");
             return new PouCodeResponse
             {
                 Path = SafePathName(item),
@@ -229,9 +315,9 @@ namespace Nepionic_Magician.Services
             };
         }
 
-        public async Task<SetPouCodeResponse> SetPouCodeAsync(string plcName, string name, SetPouCodeRequest request)
+        public async Task<SetPouCodeResponse> SetPouCodeAsync(string plcName, string name, string folderPath, SetPouCodeRequest request)
         {
-            ITcSmTreeItem item = await ResolveItemAsync("POUs", name, plcName);
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "POUs");
             var updated = new List<string>();
 
             if (request.Declaration != null && item is ITcPlcDeclaration decl)
@@ -270,7 +356,7 @@ namespace Nepionic_Magician.Services
 
             ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            ITcSmTreeItem gvlFolder = ResolveFolder(plcInstance, "GVLs");
+            ITcSmTreeItem gvlFolder = ResolveOrCreateFolderPath(plcInstance, request.FolderPath, "GVLs");
 
             // Same bug/fix as POUs: passing the <Declaration><![CDATA[...]]></Declaration>-wrapped
             // XML as vInfo does NOT get unwrapped by CreateChild for GVLs either - it gets stored
@@ -303,9 +389,9 @@ namespace Nepionic_Magician.Services
             };
         }
 
-        public async Task<GvlCodeResponse> GetGvlCodeAsync(string plcName, string name)
+        public async Task<GvlCodeResponse> GetGvlCodeAsync(string plcName, string name, string folderPath)
         {
-            ITcSmTreeItem item = await ResolveItemAsync("GVLs", name, plcName);
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "GVLs");
             return new GvlCodeResponse
             {
                 Path = SafePathName(item),
@@ -313,9 +399,9 @@ namespace Nepionic_Magician.Services
             };
         }
 
-        public async Task<SetGvlCodeResponse> SetGvlCodeAsync(string plcName, string name, SetGvlCodeRequest request)
+        public async Task<SetGvlCodeResponse> SetGvlCodeAsync(string plcName, string name, string folderPath, SetGvlCodeRequest request)
         {
-            ITcSmTreeItem item = await ResolveItemAsync("GVLs", name, plcName);
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "GVLs");
             bool updated = false;
 
             if (request.Declaration != null && item is ITcPlcDeclaration decl)
@@ -349,22 +435,39 @@ namespace Nepionic_Magician.Services
             int subType;
             switch (request.DutType)
             {
-                case "Struct": subType = 610; break;
-                case "Enum": subType = 611; break;
-                case "Alias": subType = 612; break;
-                case "Union": subType = 613; break;
+                // Confirmed via reflection over the real TCatSysManagerLib.TREEITEMTYPES enum: the
+                // original values here (610/611/612/613) actually mean PLCITFMETH/PLCPROP/
+                // PLCITFPROP/PLCPROPGET - nothing to do with DUTs. Real DUT values:
+                // TREEITEMTYPE_PLCDUTSTRUCT=606, _PLCDUTENUM=605, _PLCDUTALIAS=623, _PLCDUTUNION=607.
+                case "Struct": subType = 606; break;
+                case "Enum": subType = 605; break;
+                case "Alias":
+                    subType = 623;
+                    if (string.IsNullOrWhiteSpace(request.BaseType))
+                    {
+                        throw new ApiException("Body field 'baseType' is required when dutType is 'Alias'.", "BASE_TYPE_REQUIRED");
+                    }
+                    break;
+                case "Union": subType = 607; break;
                 default: throw new ApiException("dutType must be 'Struct', 'Enum', 'Alias', or 'Union'.", "INVALID_DUT_TYPE");
             }
 
             ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            ITcSmTreeItem dutFolder = ResolveFolder(plcInstance, "DUTs");
+            ITcSmTreeItem dutFolder = ResolveOrCreateFolderPath(plcInstance, request.FolderPath, "DUTs");
 
-            // Same fix as POUs/GVLs - vInfo = language marker, declaration set afterward.
+            // Confirmed live testing: unlike GVLs, DUTs reject IECLANGUAGETYPES.IECLANGUAGE_ST as
+            // vInfo ("the specified vInfo (Type: Int32) is not supported for creating TreeItem type
+            // 'TREEITEMTYPE_PLCDUTSTRUCT'" etc) - same class of per-type vInfo quirk already
+            // documented for POU Function above. null works for Struct/Enum/Union; Alias is a THIRD
+            // case (confirmed live: null throws "Base class not specified!") needing its base type
+            // name as a plain string vInfo, mirroring Function's return-type-as-string requirement.
+            object vInfo = request.DutType == "Alias" ? request.BaseType : null;
+
             ITcSmTreeItem newItem;
             try
             {
-                newItem = dutFolder.CreateChild(request.Name, subType, "", IECLANGUAGETYPES.IECLANGUAGE_ST);
+                newItem = dutFolder.CreateChild(request.Name, subType, "", vInfo);
             }
             catch (Exception ex)
             {
@@ -387,9 +490,9 @@ namespace Nepionic_Magician.Services
             };
         }
 
-        public async Task<DutCodeResponse> GetDutCodeAsync(string plcName, string name)
+        public async Task<DutCodeResponse> GetDutCodeAsync(string plcName, string name, string folderPath)
         {
-            ITcSmTreeItem item = await ResolveItemAsync("DUTs", name, plcName);
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "DUTs");
             return new DutCodeResponse
             {
                 Path = SafePathName(item),
@@ -397,9 +500,9 @@ namespace Nepionic_Magician.Services
             };
         }
 
-        public async Task<SetDutCodeResponse> SetDutCodeAsync(string plcName, string name, SetDutCodeRequest request)
+        public async Task<SetDutCodeResponse> SetDutCodeAsync(string plcName, string name, string folderPath, SetDutCodeRequest request)
         {
-            ITcSmTreeItem item = await ResolveItemAsync("DUTs", name, plcName);
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, "DUTs");
             bool updated = false;
 
             if (request.Declaration != null && item is ITcPlcDeclaration decl)
@@ -414,6 +517,231 @@ namespace Nepionic_Magician.Services
             }
 
             return new SetDutCodeResponse { Path = SafePathName(item), Updated = updated };
+        }
+
+        // --- Folders ---
+
+        public async Task<CreateFolderResponse> CreateFolderAsync(string plcName, CreateFolderRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            // FolderPath here is the PARENT location (auto-created if missing) - Name is the new
+            // folder being created inside it, not an existing path segment to walk.
+            ITcSmTreeItem parent = ResolveOrCreateFolderPath(plcInstance, request.FolderPath, null);
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = parent.CreateChild(request.Name, 601 /* TREEITEMTYPE_PLCFOLDER */, "", null);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create folder: " + ex.Message, "FOLDER_CREATE_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreateFolderResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
+        // --- Interfaces (container-level only, mirrors DUTs/GVLs) ---
+
+        public async Task<CreateInterfaceResponse> CreateInterfaceAsync(string plcName, CreateInterfaceRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.Declaration))
+            {
+                throw new ApiException("Body field 'declaration' is required.", "DECLARATION_REQUIRED");
+            }
+
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            // No Beckhoff-standard "Interfaces" folder convention exists (the Standard PLC Template
+            // only creates DUTs/GVLs/POUs plus a root-level task) - default to the project root.
+            ITcSmTreeItem itfFolder = ResolveOrCreateFolderPath(plcInstance, request.FolderPath, null);
+
+            // Confirmed live testing: like DUTs (Struct/Enum/Union), interfaces reject
+            // IECLANGUAGETYPES.IECLANGUAGE_ST as vInfo ("the specified vInfo (Type: Int32) is not
+            // supported for creating TreeItem type 'TREEITEMTYPE_PLCITF'") - null works instead;
+            // declaration set afterward via ITcPlcDeclaration exactly as DUT/GVL.
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = itfFolder.CreateChild(request.Name, 618 /* TREEITEMTYPE_PLCITF */, "", null);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create interface: " + ex.Message, "INTERFACE_CREATE_FAILED");
+            }
+
+            if (newItem is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = request.Declaration;
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreateInterfaceResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
+        public async Task<InterfaceCodeResponse> GetInterfaceCodeAsync(string plcName, string name, string folderPath)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, null);
+            return new InterfaceCodeResponse
+            {
+                Path = SafePathName(item),
+                Declaration = (item as ITcPlcDeclaration)?.DeclarationText
+            };
+        }
+
+        public async Task<SetInterfaceCodeResponse> SetInterfaceCodeAsync(string plcName, string name, string folderPath, SetInterfaceCodeRequest request)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, null);
+            bool updated = false;
+
+            if (request.Declaration != null && item is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = request.Declaration;
+                updated = true;
+            }
+
+            if (updated)
+            {
+                await _sysManagerService.SaveActiveProjectAsync();
+            }
+
+            return new SetInterfaceCodeResponse { Path = SafePathName(item), Updated = updated };
+        }
+
+        // --- Task program linking (links/unlinks an EXISTING Program POU into an EXISTING Task's
+        // call list - does NOT create Task entities themselves; see TryLinkPouToTask above for the
+        // best-effort auto-link done at POU-creation time, which this generalizes for explicit use
+        // against any task, including ones moved out of the project root into a subfolder). ---
+
+        private async Task<ITcSmTreeItem> ResolveTaskAsync(string plcName, string taskName, string folderPath)
+        {
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            // Beckhoff's Standard PLC Template places its default task directly at the project root,
+            // not inside a folder - null default here matches that, but folderPath must be
+            // overridable since a task can be (and, live-tested this session, was) moved into a
+            // user-created subfolder.
+            ITcSmTreeItem folder = ResolveFolderPath(plcInstance, folderPath, null);
+            ITcSmTreeItem task = TryLookupChild(folder, taskName);
+            if (task == null)
+            {
+                throw new ApiException($"Task '{taskName}' not found under {folder.PathName}.", "TASK_NOT_FOUND");
+            }
+
+            return task;
+        }
+
+        public async Task<LinkProgramToTaskResponse> LinkProgramToTaskAsync(string plcName, string taskName, string folderPath, LinkProgramToTaskRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.ProgramName))
+            {
+                throw new ApiException("Body field 'programName' is required.", "PROGRAM_NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem task = await ResolveTaskAsync(plcName, taskName, folderPath);
+
+            bool alreadyLinked = false;
+            ITcSmTreeItem refItem = TryLookupChild(task, request.ProgramName);
+            if (refItem == null)
+            {
+                try
+                {
+                    refItem = task.CreateChild(request.ProgramName, 650 /* TREEITEMTYPE_PLCPROGREF */, "", "");
+                }
+                catch (Exception ex)
+                {
+                    throw new ApiException("Failed to link program to task: " + ex.Message, "TASK_LINK_FAILED");
+                }
+            }
+            else
+            {
+                alreadyLinked = true;
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new LinkProgramToTaskResponse
+            {
+                TaskName = taskName,
+                ProgramName = request.ProgramName,
+                Path = SafePathName(refItem),
+                AlreadyLinked = alreadyLinked
+            };
+        }
+
+        public async Task<UnlinkProgramFromTaskResponse> UnlinkProgramFromTaskAsync(string plcName, string taskName, string folderPath, string programName)
+        {
+            ITcSmTreeItem task = await ResolveTaskAsync(plcName, taskName, folderPath);
+
+            bool removed = false;
+            if (TryLookupChild(task, programName) != null)
+            {
+                try
+                {
+                    task.DeleteChild(programName);
+                    removed = true;
+                }
+                catch (Exception ex)
+                {
+                    throw new ApiException("Failed to unlink program from task: " + ex.Message, "TASK_UNLINK_FAILED");
+                }
+            }
+
+            if (removed)
+            {
+                await _sysManagerService.SaveActiveProjectAsync();
+            }
+
+            return new UnlinkProgramFromTaskResponse { TaskName = taskName, ProgramName = programName, Removed = removed };
+        }
+
+        public async Task<TaskProgramListResponse> ListTaskProgramsAsync(string plcName, string taskName, string folderPath)
+        {
+            ITcSmTreeItem task = await ResolveTaskAsync(plcName, taskName, folderPath);
+
+            var programs = new List<string>();
+            for (int i = 1; i <= task.ChildCount; i++)
+            {
+                ITcSmTreeItem child = task.Child[i];
+                // Confirmed live: ItemSubType (the Int32 property) failed to identify PLCPROGREF
+                // children here (silently filtered everything out via the catch-and-return--1
+                // fallback) even though the child genuinely was one (confirmed via GET /solution/tree
+                // showing itemType 650 for it) - ItemSubTypeName (string), already proven working
+                // throughout this file via SafeSubTypeName, does not have this problem.
+                if (SafeSubTypeName(child) == "TREEITEMTYPE_PLCPROGREF")
+                {
+                    programs.Add(child.Name);
+                }
+            }
+
+            return new TaskProgramListResponse { TaskName = taskName, Programs = programs };
         }
 
         // --- Project metadata (Company/Title/Version/Author/DefaultNamespace/Released/Placeholder/

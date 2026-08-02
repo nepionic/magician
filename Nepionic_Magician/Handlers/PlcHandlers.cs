@@ -90,14 +90,14 @@ namespace Nepionic_Magician.Handlers
 
             router.Register("GET", Base + "/{plcName}/pous/{name}", async ctx =>
             {
-                PouCodeResponse result = await code.GetPouCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"]);
+                PouCodeResponse result = await code.GetPouCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"));
                 return ApiResult.Ok(result);
             });
 
             router.Register("PUT", Base + "/{plcName}/pous/{name}", async ctx =>
             {
                 SetPouCodeRequest req = ctx.ReadBody<SetPouCodeRequest>();
-                SetPouCodeResponse result = await code.SetPouCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], req);
+                SetPouCodeResponse result = await code.SetPouCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
                 return ApiResult.Ok(result);
             });
 
@@ -111,14 +111,14 @@ namespace Nepionic_Magician.Handlers
 
             router.Register("GET", Base + "/{plcName}/gvls/{name}", async ctx =>
             {
-                GvlCodeResponse result = await code.GetGvlCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"]);
+                GvlCodeResponse result = await code.GetGvlCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"));
                 return ApiResult.Ok(result);
             });
 
             router.Register("PUT", Base + "/{plcName}/gvls/{name}", async ctx =>
             {
                 SetGvlCodeRequest req = ctx.ReadBody<SetGvlCodeRequest>();
-                SetGvlCodeResponse result = await code.SetGvlCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], req);
+                SetGvlCodeResponse result = await code.SetGvlCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
                 return ApiResult.Ok(result);
             });
 
@@ -132,14 +132,65 @@ namespace Nepionic_Magician.Handlers
 
             router.Register("GET", Base + "/{plcName}/duts/{name}", async ctx =>
             {
-                DutCodeResponse result = await code.GetDutCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"]);
+                DutCodeResponse result = await code.GetDutCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"));
                 return ApiResult.Ok(result);
             });
 
             router.Register("PUT", Base + "/{plcName}/duts/{name}", async ctx =>
             {
                 SetDutCodeRequest req = ctx.ReadBody<SetDutCodeRequest>();
-                SetDutCodeResponse result = await code.SetDutCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], req);
+                SetDutCodeResponse result = await code.SetDutCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
+                return ApiResult.Ok(result);
+            });
+
+            // --- Folders ---
+
+            router.Register("POST", Base + "/{plcName}/folders", async ctx =>
+            {
+                CreateFolderResponse result = await code.CreateFolderAsync(ctx.RouteParams["plcName"], ctx.ReadBody<CreateFolderRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            // --- Interfaces ---
+
+            router.Register("POST", Base + "/{plcName}/interfaces", async ctx =>
+            {
+                CreateInterfaceResponse result = await code.CreateInterfaceAsync(ctx.RouteParams["plcName"], ctx.ReadBody<CreateInterfaceRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/interfaces/{name}", async ctx =>
+            {
+                InterfaceCodeResponse result = await code.GetInterfaceCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"));
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/interfaces/{name}", async ctx =>
+            {
+                SetInterfaceCodeRequest req = ctx.ReadBody<SetInterfaceCodeRequest>();
+                SetInterfaceCodeResponse result = await code.SetInterfaceCodeAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
+                return ApiResult.Ok(result);
+            });
+
+            // --- Task program linking (links/unlinks existing Programs into an existing Task's
+            // call list - does not create Task entities) ---
+
+            router.Register("GET", Base + "/{plcName}/tasks/{taskName}/programs", async ctx =>
+            {
+                TaskProgramListResponse result = await code.ListTaskProgramsAsync(ctx.RouteParams["plcName"], ctx.RouteParams["taskName"], ctx.Query("folderPath"));
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/tasks/{taskName}/programs", async ctx =>
+            {
+                LinkProgramToTaskRequest req = ctx.ReadBody<LinkProgramToTaskRequest>();
+                LinkProgramToTaskResponse result = await code.LinkProgramToTaskAsync(ctx.RouteParams["plcName"], ctx.RouteParams["taskName"], ctx.Query("folderPath"), req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("DELETE", Base + "/{plcName}/tasks/{taskName}/programs/{programName}", async ctx =>
+            {
+                UnlinkProgramFromTaskResponse result = await code.UnlinkProgramFromTaskAsync(ctx.RouteParams["plcName"], ctx.RouteParams["taskName"], ctx.Query("folderPath"), ctx.RouteParams["programName"]);
                 return ApiResult.Ok(result);
             });
         }
