@@ -1209,6 +1209,393 @@ namespace Nepionic_Magician.Services
             return new SetInterfaceCodeResponse { Path = SafePathName(item), Updated = updated };
         }
 
+        // --- Interface Methods/Properties (TREEITEMTYPE_PLCITFMETH=610/PLCITFPROP=612/
+        // PLCITFPROPGET=654/PLCITFPROPSET=655) - children of an Interface container, mirroring the
+        // POU-scoped CreateMethodAsync/CreatePropertyAsync/CreatePropertyAccessorAsync above exactly,
+        // except resolution defaults to the project root (matching CreateInterfaceAsync) rather than
+        // "POUs". Unlike every other subtype in this file, these four ARE confirmed live via
+        // reflection over the real TCatSysManagerLib.TREEITEMTYPES enum (which does exist and is
+        // complete for this family, contrary to the "no backing enum anywhere" assumption elsewhere
+        // in this file - that assumption held for POU/GVL/DUT/PLC-project subtypes specifically, not
+        // universally) - NOT guesses reused from the POU-context values (609/611/613/614), which
+        // fail with "Cannot insert 'X' below 'Y'" when tried against an Interface container. ---
+
+        public async Task<CreateMethodResponse> CreateInterfaceMethodAsync(string plcName, string interfaceName, string folderPath, CreateMethodRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem itfItem = await ResolveItemAsync(plcName, interfaceName, folderPath, null);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            string declaration = !string.IsNullOrWhiteSpace(request.Declaration)
+                ? request.Declaration
+                : BuildDefaultMethodDeclaration(request.Name, request.ReturnType);
+
+            object vInfo = string.IsNullOrWhiteSpace(request.ReturnType) ? null : (object)request.ReturnType;
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = itfItem.CreateChild(request.Name, 610 /* TREEITEMTYPE_PLCITFMETH */, "", vInfo);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create interface method: " + ex.Message, "INTERFACE_METHOD_CREATE_FAILED");
+            }
+
+            if (newItem is ITcPlcDeclaration decl)
+            {
+                decl.DeclarationText = declaration;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.Implementation) && newItem is ITcPlcImplementation impl)
+            {
+                impl.ImplementationText = request.Implementation;
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreateMethodResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
+        public async Task<CreatePropertyResponse> CreateInterfacePropertyAsync(string plcName, string interfaceName, string folderPath, CreatePropertyRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem itfItem = await ResolveItemAsync(plcName, interfaceName, folderPath, null);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            object vInfo = string.IsNullOrWhiteSpace(request.Type) ? null : (object)request.Type;
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = itfItem.CreateChild(request.Name, 612 /* TREEITEMTYPE_PLCITFPROP */, "", vInfo);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create interface property: " + ex.Message, "INTERFACE_PROPERTY_CREATE_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            var children = new List<string>();
+            for (int i = 1; i <= newItem.ChildCount; i++)
+            {
+                ITcSmTreeItem child = newItem.Child[i];
+                children.Add($"{child.Name} ({SafeSubTypeName(child)})");
+            }
+
+            return new CreatePropertyResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem),
+                Children = children
+            };
+        }
+
+        public async Task<CreatePropertyAccessorResponse> CreateInterfacePropertyAccessorAsync(string plcName, string interfaceName, string propertyName, string folderPath, string kind)
+        {
+            ITcSmTreeItem itfItem = await ResolveItemAsync(plcName, interfaceName, folderPath, null);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem propertyItem = TryLookupChild(itfItem, propertyName);
+            if (propertyItem == null)
+            {
+                throw new ApiException($"Property '{propertyName}' not found under '{itfItem.PathName}'.", "PROPERTY_NOT_FOUND");
+            }
+
+            int subType = string.Equals(kind, "Get", StringComparison.OrdinalIgnoreCase)
+                ? 654 /* TREEITEMTYPE_PLCITFPROPGET */
+                : 655 /* TREEITEMTYPE_PLCITFPROPSET */;
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = propertyItem.CreateChild(kind, subType, "", null);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException($"Failed to create {kind} accessor: " + ex.Message, "ACCESSOR_CREATE_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreatePropertyAccessorResponse
+            {
+                Name = kind,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem)
+            };
+        }
+
+        // --- Generic rename/move/delete for any named child under a PLC project (folders, POUs,
+        // tasks, etc) - see PlcCodeDtos.cs for why this exists alongside /solution/tree/rename|move:
+        // those resolve via ITcSysManager3.LookupTreeItem(fullPathString), which TwinCAT itself
+        // refuses for hidden subitems ("Hidden subitem 'X Project' ... not found. Please correct the
+        // search path string!" - confirmed live) - the "<name> Project" node every POU/GVL/task lives
+        // under is exactly such a hidden subitem. ResolveItemAsync's LookupChild-based walk (used by
+        // every other endpoint in this file) does not have that limitation. ---
+
+        public async Task<RenameTreeItemResponse> RenamePlcItemAsync(string plcName, string name, string folderPath, RenameTreeItemRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, null);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            string oldName = item.Name;
+            try
+            {
+                item.Name = request.Name;
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Rename failed: " + ex.Message, "RENAME_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new RenameTreeItemResponse
+            {
+                PathName = SafePathName(item),
+                OldName = oldName,
+                NewName = request.Name
+            };
+        }
+
+        public async Task<MoveTreeItemResponse> MovePlcItemAsync(string plcName, string name, string folderPath, MoveTreeItemRequest request)
+        {
+            // Unlike the generic /solution/tree/move (which requires an explicit destination path
+            // string), an empty/omitted destPath here means "move to the PLC project root" - matching
+            // every other folderPath convention in this file (null/empty = root).
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem sourceParent = ResolveFolderPath(plcInstance, folderPath, null);
+            ITcSmTreeItem source = TryLookupChild(sourceParent, name);
+            if (source == null)
+            {
+                throw new ApiException($"'{name}' not found under {sourceParent.PathName}.", "ITEM_NOT_FOUND");
+            }
+
+            ITcSmTreeItem destParent = ResolveOrCreateFolderPath(plcInstance, request.DestPath, null);
+
+            // Same ExportChild/ImportChild/DeleteChild dance as the generic /solution/tree/move -
+            // ExportChild needs a zip-container filename, not a plain ".xti" one.
+            string tempFile = Path.Combine(Path.GetTempPath(), $"{name}_{Guid.NewGuid():N}.zip");
+
+            try
+            {
+                sourceParent.ExportChild(name, tempFile);
+
+                ITcSmTreeItem newItem = destParent.ImportChild(tempFile, "", true, "");
+                if (newItem == null)
+                {
+                    throw new ApiException($"Import into '{request.DestPath}' returned no item.", "MOVE_FAILED");
+                }
+
+                sourceParent.DeleteChild(name);
+
+                await _sysManagerService.SaveActiveProjectAsync();
+
+                return new MoveTreeItemResponse
+                {
+                    OldPathName = SafePathName(source),
+                    NewPathName = SafePathName(newItem)
+                };
+            }
+            finally
+            {
+                try { File.Delete(tempFile); } catch { /* best-effort cleanup */ }
+            }
+        }
+
+        /// <summary>Raw ProduceXml(false) dump for any named child under a PLC project - same
+        /// diagnostic role as TcSysManagerService.GetTreeXmlAsync, but reachable for items under the
+        /// hidden "&lt;name&gt; Project" node (Tasks, POUs, etc) that the generic path-string-based
+        /// version can't resolve.</summary>
+        public async Task<string> GetPlcItemXmlAsync(string plcName, string name, string folderPath)
+        {
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, null);
+            return item.ProduceXml(false);
+        }
+
+        public async Task<DeletePlcItemResponse> DeletePlcItemAsync(string plcName, string name, string folderPath)
+        {
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem parent = ResolveFolderPath(plcInstance, folderPath, null);
+            ITcSmTreeItem item = TryLookupChild(parent, name);
+            if (item == null)
+            {
+                throw new ApiException($"'{name}' not found under {parent.PathName}.", "ITEM_NOT_FOUND");
+            }
+
+            try
+            {
+                parent.DeleteChild(name);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Delete failed: " + ex.Message, "DELETE_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new DeletePlcItemResponse { Name = name, Deleted = true };
+        }
+
+        // --- Tasks (TREEITEMTYPE_PLCTASK=621, confirmed via TCatSysManagerLib.TREEITEMTYPES enum
+        // reflection, not guessed) - a PLC-side "referenced task" pointer, NOT the real task itself
+        // (see TcSysManagerService.CreateRealTimeTaskAsync for that, and PlcCodeDtos.cs for the full
+        // two-kinds-of-task story). Its own Priority/CycleTime are cosmetic - what actually matters is
+        // the LinkedTask assignment set by AssignTaskAsync below. Created bare here; always follow up
+        // with AssignTaskAsync or it will download/login without error but never cycle. ---
+
+        public async Task<CreateTaskResponse> CreateTaskAsync(string plcName, CreateTaskRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.RealTimeTaskName))
+            {
+                throw new ApiException("Body field 'realTimeTaskName' is required.", "REALTIMETASKNAME_REQUIRED");
+            }
+
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem folder = ResolveOrCreateFolderPath(plcInstance, request.FolderPath, null);
+
+            // CreateChild requires the new item's OWN name to already match a real-time task under
+            // TIRT - create with that matching name first (auto-populates LinkedTask), then rename to
+            // the caller's requested name if different (confirmed live: rename preserves LinkedTask).
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = folder.CreateChild(request.RealTimeTaskName, 621 /* TREEITEMTYPE_PLCTASK */, "", null);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create task: " + ex.Message, "TASK_CREATE_FAILED");
+            }
+
+            if (!string.Equals(newItem.Name, request.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    newItem.Name = request.Name;
+                }
+                catch (Exception ex)
+                {
+                    throw new ApiException("Task created but rename to requested name failed: " + ex.Message, "TASK_RENAME_FAILED");
+                }
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new CreateTaskResponse
+            {
+                Name = request.Name,
+                Path = SafePathName(newItem),
+                SubTypeName = SafeSubTypeName(newItem),
+                LinkedTask = (newItem as ITcPlcTaskReference)?.LinkedTask
+            };
+        }
+
+        public async Task<TaskListResponse> ListTasksAsync(string plcName, string folderPath)
+        {
+            ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem folder = ResolveFolderPath(plcInstance, folderPath, null);
+            var names = new List<string>();
+            for (int i = 1; i <= folder.ChildCount; i++)
+            {
+                ITcSmTreeItem child = folder.Child[i];
+                if (string.Equals(SafeSubTypeName(child), "TREEITEMTYPE_PLCTASK", StringComparison.OrdinalIgnoreCase))
+                {
+                    names.Add(child.Name);
+                }
+            }
+
+            return new TaskListResponse { Names = names };
+        }
+
+        public async Task<TaskResponse> GetTaskAsync(string plcName, string name, string folderPath)
+        {
+            ITcSmTreeItem item = await ResolveTaskAsync(plcName, name, folderPath);
+            return new TaskResponse
+            {
+                Name = name,
+                Path = SafePathName(item),
+                LinkedTask = (item as ITcPlcTaskReference)?.LinkedTask
+            };
+        }
+
+        public async Task<DeletePlcItemResponse> DeleteTaskAsync(string plcName, string name, string folderPath)
+        {
+            return await DeletePlcItemAsync(plcName, name, folderPath);
+        }
+
+        /// <summary>
+        /// "Assign to Task" - links this referenced task to a real-time task under TIRT by name
+        /// (server prefixes "TIRT^"). Uses the real typed COM property, ITcPlcTaskReference.LinkedTask
+        /// (string get/set) - found via reflection after the user pushed back on an earlier
+        /// ProduceXml/ConsumeXml-based draft ("are you creating the task by XML? you can't create it
+        /// with an actual function call?"); a dedicated interface for exactly this did exist, just
+        /// missed on the first reflection pass over _ITcTaskDef.
+        /// </summary>
+        public async Task<AssignTaskResponse> AssignTaskAsync(string plcName, string name, string folderPath, AssignTaskRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.RealTimeTaskName))
+            {
+                throw new ApiException("Body field 'realTimeTaskName' is required.", "REALTIMETASKNAME_REQUIRED");
+            }
+
+            ITcSmTreeItem item = await ResolveItemAsync(plcName, name, folderPath, null);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            string linkedTask = "TIRT^" + request.RealTimeTaskName;
+
+            if (!(item is ITcPlcTaskReference taskRef))
+            {
+                throw new ApiException($"'{name}' is not a PLC task reference.", "NOT_A_TASK_REFERENCE");
+            }
+
+            try
+            {
+                taskRef.LinkedTask = linkedTask;
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to assign task: " + ex.Message, "TASK_ASSIGN_FAILED");
+            }
+
+            await _sysManagerService.SaveActiveProjectAsync();
+
+            return new AssignTaskResponse { TaskName = name, LinkedTask = linkedTask };
+        }
+
         // --- Task program linking (links/unlinks an EXISTING Program POU into an EXISTING Task's
         // call list - does NOT create Task entities themselves; see TryLinkPouToTask above for the
         // best-effort auto-link done at POU-creation time, which this generalizes for explicit use
@@ -1425,6 +1812,28 @@ namespace Nepionic_Magician.Services
 
             XElement root = XElement.Parse(xml);
             XElement projectInfo = root.Descendants().FirstOrDefault(e => e.Name.LocalName == "ProjectInfo");
+
+            // A freshly-created library project (never touched by the IDE's Properties dialog or a
+            // build) produces a completely empty <IECProjectDef /> - no ProjectInfo child at all, not
+            // just blank field values. Appending fields onto the bare root TreeItem (the old fallback)
+            // produces structurally invalid XML that ConsumeXml rejects ("References node not found!"
+            // - confirmed live against a fresh SignalFilters library project). The fix is to build the
+            // expected <IECProjectDef><ProjectInfo>...</ProjectInfo></IECProjectDef> nesting ourselves
+            // when it's missing, matching the schema seen on projects that already have one.
+            if (projectInfo == null)
+            {
+                XElement iecProjectDef = root.Descendants().FirstOrDefault(e => e.Name.LocalName == "IECProjectDef");
+                projectInfo = new XElement("ProjectInfo");
+                if (iecProjectDef != null)
+                {
+                    iecProjectDef.Add(projectInfo);
+                }
+                else
+                {
+                    root.Add(new XElement("IECProjectDef", projectInfo));
+                }
+            }
+
             var requestValues = new Dictionary<string, string>
             {
                 ["Company"] = request.Company,
@@ -1448,13 +1857,9 @@ namespace Nepionic_Magician.Services
                 {
                     existing.Value = value;
                 }
-                else if (projectInfo != null)
-                {
-                    projectInfo.Add(new XElement(xmlName, value));
-                }
                 else
                 {
-                    root.Add(new XElement(xmlName, value));
+                    projectInfo.Add(new XElement(xmlName, value));
                 }
 
                 updated.Add(fieldName);

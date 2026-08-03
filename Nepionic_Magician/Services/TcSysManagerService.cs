@@ -147,6 +147,189 @@ namespace Nepionic_Magician.Services
             return BuildTreeNode(item, depth);
         }
 
+        /// <summary>Raw ProduceXml(false) dump for ANY resolvable tree path - same diagnostic role as
+        /// GetTreeAsync but for full property content instead of just Name/ItemType/children, needed
+        /// for investigating item kinds (e.g. TIRT's real-time Task nodes) that don't have a
+        /// dedicated typed service method yet.</summary>
+        public async Task<string> GetTreeXmlAsync(string path)
+        {
+            ITcSmTreeItem item = await LookupTreeItemAsync(path);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            return item.ProduceXml(false);
+        }
+
+        // --- Real-time Tasks (TREEITEMTYPE_TASK=1, TREEITEMTYPE_ADDTASKS=16 for the TIRT container
+        // itself) - the REAL task TwinCAT actually schedules, solution/main-project-scoped (System >
+        // Real-Time > Tasks), NOT under a specific PLC project - confirmed live: a standalone PLC
+        // library project has no TIRT of its own. Distinct from the PLC-side "referenced task"
+        // (TcPlcCodeService.CreateTaskAsync) that must be assigned to one of these to actually run -
+        // see the comment block in PlcCodeDtos.cs for the full story. Configured via the same
+        // _ITcTaskDef COM interface as the PLC-side referenced task, but CycleTime here is in 100ns
+        // ticks, not microseconds (confirmed live: the IDE's "47.000 ms" Cycle Ticks field
+        // round-tripped as raw CycleTime=470000). vInfo="TwinCAT Task" matches the exact label of the
+        // default radio option in the IDE's own "Insert Task" dialog (by analogy with
+        // TcProjectService's "Standard PLC Template" vInfo pattern for the same kind of
+        // template-name-as-string CreateChild call) - unverified until live-tested. ---
+
+        public async Task<CreateRealTimeTaskResponse> CreateRealTimeTaskAsync(CreateRealTimeTaskRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.Name))
+            {
+                throw new ApiException("Body field 'name' is required.", "NAME_REQUIRED");
+            }
+
+            uint priority = request.Priority ?? 20;
+            if (priority < 1 || priority > 61)
+            {
+                throw new ApiException("priority must be between 1 and 61.", "INVALID_PRIORITY");
+            }
+
+            // CycleTicks is raw and directly maps to CycleTime - confirmed live via the IDE's own
+            // Real-Time settings page: Cycle Time (ms) = Cycle Ticks x Base Time (a separate,
+            // system-wide setting this API has no visibility into and doesn't compute against), valid
+            // range 1-65535.
+            uint cycleTicks = request.CycleTicks ?? 1000;
+            if (cycleTicks < 1 || cycleTicks > 65535)
+            {
+                throw new ApiException("cycleTicks must be between 1 and 65535.", "INVALID_CYCLE_TICKS");
+            }
+
+            ITcSmTreeItem tirt = await LookupTreeItemAsync("TIRT");
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            ITcSmTreeItem newItem;
+            try
+            {
+                newItem = tirt.CreateChild(request.Name, 1 /* TREEITEMTYPE_TASK */, "", "TwinCAT Task");
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to create real-time task: " + ex.Message, "TASK_CREATE_FAILED");
+            }
+
+            if (newItem is _ITcTaskDef taskDef)
+            {
+                taskDef.Priority = priority;
+                taskDef.CycleTime = cycleTicks;
+            }
+
+            await SaveActiveProjectAsync();
+
+            return new CreateRealTimeTaskResponse
+            {
+                Name = request.Name,
+                Path = SafeGet(() => newItem.PathName),
+                CycleTicks = cycleTicks,
+                Priority = priority
+            };
+        }
+
+        public async Task<RealTimeTaskListResponse> ListRealTimeTasksAsync()
+        {
+            ITcSmTreeItem tirt = await LookupTreeItemAsync("TIRT");
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            var names = new List<string>();
+            for (int i = 1; i <= tirt.ChildCount; i++)
+            {
+                names.Add(tirt.Child[i].Name);
+            }
+
+            return new RealTimeTaskListResponse { Names = names };
+        }
+
+        private async Task<ITcSmTreeItem> ResolveRealTimeTaskAsync(string name)
+        {
+            ITcSmTreeItem tirt = await LookupTreeItemAsync("TIRT");
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            for (int i = 1; i <= tirt.ChildCount; i++)
+            {
+                ITcSmTreeItem child = tirt.Child[i];
+                if (string.Equals(child.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    return child;
+                }
+            }
+
+            throw new ApiException($"Real-time task '{name}' not found under TIRT.", "TASK_NOT_FOUND");
+        }
+
+        public async Task<RealTimeTaskResponse> GetRealTimeTaskAsync(string name)
+        {
+            ITcSmTreeItem item = await ResolveRealTimeTaskAsync(name);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            var response = new RealTimeTaskResponse { Name = name, Path = SafeGet(() => item.PathName) };
+            if (item is _ITcTaskDef taskDef)
+            {
+                response.Priority = taskDef.Priority;
+                response.CycleTicks = taskDef.CycleTime;
+            }
+
+            return response;
+        }
+
+        public async Task<RealTimeTaskResponse> UpdateRealTimeTaskAsync(string name, UpdateRealTimeTaskRequest request)
+        {
+            ITcSmTreeItem item = await ResolveRealTimeTaskAsync(name);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            if (!(item is _ITcTaskDef taskDef))
+            {
+                throw new ApiException($"'{name}' is not a task definition.", "NOT_A_TASK");
+            }
+
+            if (request.Priority.HasValue)
+            {
+                if (request.Priority.Value < 1 || request.Priority.Value > 61)
+                {
+                    throw new ApiException("priority must be between 1 and 61.", "INVALID_PRIORITY");
+                }
+
+                taskDef.Priority = request.Priority.Value;
+            }
+
+            if (request.CycleTicks.HasValue)
+            {
+                if (request.CycleTicks.Value < 1 || request.CycleTicks.Value > 65535)
+                {
+                    throw new ApiException("cycleTicks must be between 1 and 65535.", "INVALID_CYCLE_TICKS");
+                }
+
+                taskDef.CycleTime = request.CycleTicks.Value;
+            }
+
+            await SaveActiveProjectAsync();
+
+            return new RealTimeTaskResponse
+            {
+                Name = name,
+                Path = SafeGet(() => item.PathName),
+                Priority = taskDef.Priority,
+                CycleTicks = taskDef.CycleTime
+            };
+        }
+
+        public async Task<DeleteRealTimeTaskResponse> DeleteRealTimeTaskAsync(string name)
+        {
+            ITcSmTreeItem tirt = await LookupTreeItemAsync("TIRT");
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            try
+            {
+                tirt.DeleteChild(name);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Failed to delete real-time task: " + ex.Message, "TASK_DELETE_FAILED");
+            }
+
+            await SaveActiveProjectAsync();
+
+            return new DeleteRealTimeTaskResponse { Name = name, Deleted = true };
+        }
+
         private static TreeNode BuildTreeNode(ITcSmTreeItem item, int depth)
         {
             var node = new TreeNode

@@ -29,6 +29,29 @@ namespace Nepionic_Magician.Dtos
         public string Guid { get; set; }
     }
 
+    public sealed class CdsCommandEntry
+    {
+        public string Name { get; set; }
+        public string Guid { get; set; }
+    }
+
+    public sealed class CdsCommandListResponse
+    {
+        public List<CdsCommandEntry> Commands { get; set; } = new List<CdsCommandEntry>();
+    }
+
+    public sealed class DteCommandEntry
+    {
+        public string Name { get; set; }
+        public string LocalizedName { get; set; }
+        public int Id { get; set; }
+    }
+
+    public sealed class DteCommandListResponse
+    {
+        public List<DteCommandEntry> Commands { get; set; } = new List<DteCommandEntry>();
+    }
+
     public sealed class AssemblyInfoResponse
     {
         public string TypeFullName { get; set; }

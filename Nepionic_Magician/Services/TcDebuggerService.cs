@@ -105,6 +105,117 @@ namespace Nepionic_Magician.Services
             return new CdsCommandResponse { Command = commandName, Guid = cmdGuid.ToString() };
         }
 
+        /// <summary>
+        /// Reflects every static field on Beckhoff.TwinCAT.VS.CDSCmdGuids (the source type
+        /// CdsCommandGuids above was hand-transcribed from via ilspycmd decompilation) directly at
+        /// runtime - no decompilation needed, just enumerate the type's own fields. Lets a caller
+        /// discover command names/GUIDs (e.g. for "Open Project from Target", "Open TcTaskDump")
+        /// that haven't been manually added to CdsCommandGuids yet, before deciding whether to add
+        /// them and invoke via TryExecCdsCommandAsync.
+        /// </summary>
+        public async Task<CdsCommandListResponse> ListCdsCommandGuidsAsync()
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            Assembly plcControlAssembly = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "TwinCATPlcControlx64", StringComparison.OrdinalIgnoreCase));
+            if (plcControlAssembly == null)
+            {
+                throw new ApiException(
+                    "TwinCATPlcControlx64 assembly is not loaded in this process yet - open any PLC POU first so it gets loaded.",
+                    "PLC_CONTROL_ASSEMBLY_NOT_LOADED");
+            }
+
+            Type cdsCmdGuidsType = plcControlAssembly.GetType("Beckhoff.TwinCAT.VS.CDSCmdGuids");
+            if (cdsCmdGuidsType == null)
+            {
+                throw new ApiException("Type Beckhoff.TwinCAT.VS.CDSCmdGuids not found.", "CDS_TYPE_NOT_FOUND");
+            }
+
+            var response = new CdsCommandListResponse();
+            FieldInfo[] fields = cdsCmdGuidsType.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+            foreach (FieldInfo field in fields)
+            {
+                if (field.FieldType != typeof(Guid))
+                {
+                    continue;
+                }
+
+                object value = SafeGet(() => field.GetValue(null));
+                if (value is Guid g)
+                {
+                    response.Commands.Add(new CdsCommandEntry { Name = field.Name, Guid = g.ToString() });
+                }
+            }
+
+            return response;
+        }
+
+        /// <summary>
+        /// Lists standard EnvDTE.Commands (VS-level menu/toolbar commands, e.g. "File.OpenProjectFromTarget")
+        /// - a DIFFERENT automation surface from CDSCmdGuids above (which is specific to the embedded
+        /// CODESYS PLC editor's own command set). Confirmed live: "Open Project from Target"/"Open
+        /// TcTaskDump" do NOT appear anywhere in CDSCmdGuids, so they must be plain DTE-level File menu
+        /// commands instead - this lists/filters dte.Commands to find their real Name so
+        /// ExecuteDteCommandAsync can invoke them by that name.
+        /// </summary>
+        public async Task<DteCommandListResponse> ListDteCommandsAsync(string filter)
+        {
+            DTE2 dte = await _sysManagerService.GetDteAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            var response = new DteCommandListResponse();
+            foreach (Command cmd in dte.Commands)
+            {
+                string name = SafeGet(() => cmd.Name);
+                if (name == null)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(filter) && name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                response.Commands.Add(new DteCommandEntry
+                {
+                    Name = name,
+                    LocalizedName = SafeGet(() => cmd.LocalizedName),
+                    Id = SafeGet(() => cmd.ID)
+                });
+            }
+
+            return response;
+        }
+
+        /// <summary>Invokes a standard EnvDTE command by its full Name (e.g. "File.OpenProjectFromTarget"),
+        /// the same path a menu click takes. Unlike CDSCmdTools.Exec, this can pop a modal dialog if the
+        /// command needs interactive input (confirmed live for at least one File-menu Open variant) -
+        /// caller should be ready for the REST call to time out waiting for that dialog rather than
+        /// assuming failure, and know how to dismiss it (e.g. WM_CLOSE to the dialog's window handle).</summary>
+        public async Task<string> ExecuteDteCommandAsync(string commandName, string commandArgs)
+        {
+            if (string.IsNullOrWhiteSpace(commandName))
+            {
+                throw new ApiException("commandName is required.", "COMMAND_NAME_REQUIRED");
+            }
+
+            DTE2 dte = await _sysManagerService.GetDteAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            try
+            {
+                dte.ExecuteCommand(commandName, commandArgs ?? "");
+            }
+            catch (Exception ex)
+            {
+                return "EXCEPTION: " + ex.Message;
+            }
+
+            return "OK - no exception thrown";
+        }
+
         private async Task<Debugger2> GetDebuggerAsync()
         {
             DTE2 dte = await _sysManagerService.GetDteAsync();

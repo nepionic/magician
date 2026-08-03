@@ -217,6 +217,95 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(result);
             });
 
+            router.Register("POST", Base + "/{plcName}/interfaces/{name}/methods", async ctx =>
+            {
+                CreateMethodResponse result = await code.CreateInterfaceMethodAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), ctx.ReadBody<CreateMethodRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/interfaces/{name}/properties", async ctx =>
+            {
+                CreatePropertyResponse result = await code.CreateInterfacePropertyAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), ctx.ReadBody<CreatePropertyRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/interfaces/{name}/properties/{propertyName}/get", async ctx =>
+            {
+                CreatePropertyAccessorResponse result = await code.CreateInterfacePropertyAccessorAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.RouteParams["propertyName"], ctx.Query("folderPath"), "Get");
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/interfaces/{name}/properties/{propertyName}/set", async ctx =>
+            {
+                CreatePropertyAccessorResponse result = await code.CreateInterfacePropertyAccessorAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.RouteParams["propertyName"], ctx.Query("folderPath"), "Set");
+                return ApiResult.Ok(result);
+            });
+
+            // --- Generic rename/move/delete for any named child under this PLC project (folders,
+            // POUs, tasks, etc) - see TcPlcCodeService.cs for why this exists alongside the generic
+            // /solution/tree/rename|move. {name}'s parent is located via the folderPath query param
+            // (same convention as every other route here); for move, the destination is the request
+            // body's destPath (relative to the PLC project root, auto-created if missing). ---
+
+            router.Register("GET", Base + "/{plcName}/tree/{name}/xml", async ctx =>
+            {
+                string xml = await code.GetPlcItemXmlAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"));
+                return ApiResult.Ok(new { name = ctx.RouteParams["name"], xml });
+            });
+
+            router.Register("PUT", Base + "/{plcName}/tree/{name}/rename", async ctx =>
+            {
+                RenameTreeItemRequest req = ctx.ReadBody<RenameTreeItemRequest>();
+                RenameTreeItemResponse result = await code.RenamePlcItemAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/{plcName}/tree/{name}/move", async ctx =>
+            {
+                MoveTreeItemRequest req = ctx.ReadBody<MoveTreeItemRequest>();
+                MoveTreeItemResponse result = await code.MovePlcItemAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"), req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("DELETE", Base + "/{plcName}/tree/{name}", async ctx =>
+            {
+                DeletePlcItemResponse result = await code.DeletePlcItemAsync(ctx.RouteParams["plcName"], ctx.RouteParams["name"], ctx.Query("folderPath"));
+                return ApiResult.Ok(result);
+            });
+
+            // --- Tasks (the PLC-side task definition itself - Priority/CycleTime) ---
+
+            router.Register("POST", Base + "/{plcName}/tasks", async ctx =>
+            {
+                CreateTaskResponse result = await code.CreateTaskAsync(ctx.RouteParams["plcName"], ctx.ReadBody<CreateTaskRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/tasks", async ctx =>
+            {
+                TaskListResponse result = await code.ListTasksAsync(ctx.RouteParams["plcName"], ctx.Query("folderPath"));
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/{plcName}/tasks/{taskName}", async ctx =>
+            {
+                TaskResponse result = await code.GetTaskAsync(ctx.RouteParams["plcName"], ctx.RouteParams["taskName"], ctx.Query("folderPath"));
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("DELETE", Base + "/{plcName}/tasks/{taskName}", async ctx =>
+            {
+                DeletePlcItemResponse result = await code.DeleteTaskAsync(ctx.RouteParams["plcName"], ctx.RouteParams["taskName"], ctx.Query("folderPath"));
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/{plcName}/tasks/{taskName}/assignment", async ctx =>
+            {
+                AssignTaskRequest req = ctx.ReadBody<AssignTaskRequest>();
+                AssignTaskResponse result = await code.AssignTaskAsync(ctx.RouteParams["plcName"], ctx.RouteParams["taskName"], ctx.Query("folderPath"), req);
+                return ApiResult.Ok(result);
+            });
+
             // --- Task program linking (links/unlinks existing Programs into an existing Task's
             // call list - does not create Task entities) ---
 

@@ -25,6 +25,12 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(new { action, result });
             });
 
+            router.Register("GET", Base + "/cds-commands", async ctx =>
+            {
+                CdsCommandListResponse result = await debugger.ListCdsCommandGuidsAsync();
+                return ApiResult.Ok(result);
+            });
+
             router.Register("POST", Base + "/cds-command", async ctx =>
             {
                 string name = ctx.Query("name");
@@ -42,6 +48,20 @@ namespace Nepionic_Magician.Handlers
 
                 OpenDocumentDiagnosticResponse result = await debugger.OpenDocumentDiagnosticAsync(path);
                 return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/dte-commands", async ctx =>
+            {
+                DteCommandListResponse result = await debugger.ListDteCommandsAsync(ctx.Query("filter"));
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/dte-command", async ctx =>
+            {
+                string name = ctx.Query("name");
+                string args = ctx.Query("args");
+                string result = await debugger.ExecuteDteCommandAsync(name, args);
+                return ApiResult.Ok(new { name, args, result });
             });
 
             router.Register("GET", Base + "/open-document/assembly", async ctx =>

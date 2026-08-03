@@ -50,6 +50,49 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(result);
             });
 
+            router.Register("GET", Base + "/tree/xml", async ctx =>
+            {
+                string path = ctx.Query("path");
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    throw new ApiException("Query parameter 'path' is required.", "PATH_REQUIRED");
+                }
+
+                string xml = await sysManager.GetTreeXmlAsync(path);
+                return ApiResult.Ok(new { path, xml });
+            });
+
+            router.Register("POST", Base + "/tasks", async ctx =>
+            {
+                CreateRealTimeTaskResponse result = await sysManager.CreateRealTimeTaskAsync(ctx.ReadBody<CreateRealTimeTaskRequest>());
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/tasks", async ctx =>
+            {
+                RealTimeTaskListResponse result = await sysManager.ListRealTimeTasksAsync();
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/tasks/{name}", async ctx =>
+            {
+                RealTimeTaskResponse result = await sysManager.GetRealTimeTaskAsync(ctx.RouteParams["name"]);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("PUT", Base + "/tasks/{name}", async ctx =>
+            {
+                UpdateRealTimeTaskRequest req = ctx.ReadBody<UpdateRealTimeTaskRequest>();
+                RealTimeTaskResponse result = await sysManager.UpdateRealTimeTaskAsync(ctx.RouteParams["name"], req);
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("DELETE", Base + "/tasks/{name}", async ctx =>
+            {
+                DeleteRealTimeTaskResponse result = await sysManager.DeleteRealTimeTaskAsync(ctx.RouteParams["name"]);
+                return ApiResult.Ok(result);
+            });
+
             router.Register("PUT", Base + "/tree/rename", async ctx =>
             {
                 string path = ctx.Query("path");
