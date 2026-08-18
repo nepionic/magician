@@ -4,6 +4,21 @@ A Visual Studio VSIX extension that runs inside TwinCAT XAE and exposes a loopba
 
 For the full REST route reference and TCAI-specific gotchas, see the companion skill file: `.claude/skills/nepionic-magician/SKILL.md`.
 
+## Get the code
+
+```powershell
+git clone git@github.com:nepionic/magician.git
+cd magician
+```
+
+Every command in this README is written to be run from there — copy-paste them as-is.
+
+## Using the Claude Code skill
+
+This repo ships a [Claude Code Skill](https://docs.claude.com/en/docs/claude-code/skills) at `.claude/skills/nepionic-magician/SKILL.md`. Inside a Claude Code session in this repo, type `/nepionic-magician` to load it — it gives Claude the full REST route reference, a working end-to-end lifecycle example (create solution → PLC project → POU/GVL → build → runtime → login → run → read/write over ADS), a library-project example, and 18 critical gotchas learned the hard way (declaration-vs-`vInfo` handling, dead-code elimination for unlinked POUs, disk-save timing, license bootstrapping, etc.) — that's the reference to hand Claude when you want it to drive TwinCAT programmatically instead of doing it by hand.
+
+The skill's own **Setup** section only documents the Exp-hive workflow (Part A below) — for TcXaeShell (Part B), use this README instead.
+
 ## Prerequisites
 
 - Visual Studio 2022 (17.x, any SKU) **or** Beckhoff TwinCAT XAE Shell (TcXaeShell) installed.
@@ -19,7 +34,7 @@ This is the fast inner loop for development: a Debug build auto-deploys into VS'
 
 ```powershell
 & "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" `
-  "<repo>\Nepionic_Magician\Nepionic_Magician.csproj" `
+  ".\Nepionic_Magician\Nepionic_Magician.csproj" `
   /p:Configuration=Debug /t:Rebuild /nologo /v:minimal
 ```
 
@@ -51,7 +66,7 @@ This installs the extension into Beckhoff's standalone TwinCAT XAE Shell (`TcXae
 
 ```powershell
 & "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" `
-  "<repo>\Nepionic_Magician\Nepionic_Magician.csproj" `
+  ".\Nepionic_Magician\Nepionic_Magician.csproj" `
   /p:Configuration=Release /t:Rebuild /nologo /v:minimal
 ```
 
@@ -75,7 +90,7 @@ Or do it by hand:
 # 1. Close TcXaeShell first.
 # 2. Extract the .vsix (it's a zip) into ONE new folder directly under TcXaeShell's Extensions dir —
 #    no version subfolder, no nesting. This exact depth matters (see callout below).
-Expand-Archive "<repo>\Nepionic_Magician\bin\Release\Nepionic_Magician.vsix" `
+Expand-Archive ".\Nepionic_Magician\bin\Release\Nepionic_Magician.vsix" `
   -DestinationPath "C:\Program Files\Beckhoff\TcXaeShell\Common7\IDE\Extensions\Nepionic_Magician" -Force
 # (this path is under Program Files, so the shell you run this from needs to be elevated)
 
