@@ -33,12 +33,16 @@
     Name of the flat folder to create under Extensions\. Default: Nepionic_Magician.
 
 .EXAMPLE
+    .\Deploy-TcXaeShell.ps1
+    Build and deploy (side-load) only - does NOT launch TcXaeShell.
+
+.EXAMPLE
     .\Deploy-TcXaeShell.ps1 -Launch
     Build, deploy, launch TcXaeShell, and verify the REST API responds.
 
 .EXAMPLE
     .\Deploy-TcXaeShell.ps1 -SkipBuild
-    Redeploy an already-built vsix without rebuilding.
+    Redeploy an already-built vsix without rebuilding, and without launching.
 
 .EXAMPLE
     .\Deploy-TcXaeShell.ps1 -Uninstall
@@ -189,6 +193,11 @@ Remove-Item $tempZip -Force
 Clear-ComponentModelCache
 
 Write-Host "Deployed." -ForegroundColor Green
+
+if (-not $Launch) {
+    Write-Host "Skipping launch (pass -Launch to start TcXaeShell and verify the REST API)." -ForegroundColor DarkGray
+    exit 0
+}
 
 # ---------------------------------------------------------------------------
 # Launch + verify

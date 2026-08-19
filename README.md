@@ -22,9 +22,17 @@ The skill's own **Setup** section only documents the Exp-hive workflow (Part A b
 ## Prerequisites
 
 - Visual Studio 2022 (17.x, any SKU) **or** Beckhoff TwinCAT XAE Shell (TcXaeShell) installed.
-- .NET Framework 4.8.1 targeting pack (installed with the "individual component" of the same name in the VS Installer, if not already present).
+- .NET Framework 4.8.1 SDK and targeting pack (installed with the "individual components" of the same names in the VS Installer, if not already present).
 - TwinCAT XAE installed on the build machine — building requires `TCatSysManagerLib`'s COM interop to resolve, which comes from a real TwinCAT XAE installation, not just the NuGet packages.
 - MSBuild from a VS2022 installation (used directly below, not through `devenv`).
+
+## Restore NuGet packages
+
+Do this once (and again any time the package references change) before building either part below:
+
+```powershell
+dotnet restore ".\Nepionic_Magician\Nepionic_Magician.csproj"
+```
 
 ## Part A — Build and run in the Visual Studio Experimental (Exp) hive
 
@@ -79,7 +87,8 @@ TcXaeShell's bundled `VSIXInstaller.exe` and `VsRegEdit.exe` are both broken on 
 **Easiest path — use the deploy script** (`scripts/Deploy-TcXaeShell.ps1`), which does the build, side-load, launch, and REST-API verification below in one step and self-elevates (one UAC prompt) only for the `Program Files` write:
 
 ```powershell
-.\scripts\Deploy-TcXaeShell.ps1 -Launch          # build + deploy + launch + verify
+.\scripts\Deploy-TcXaeShell.ps1                     # build + deploy only, does NOT launch TcXaeShell
+.\scripts\Deploy-TcXaeShell.ps1 -Launch             # build + deploy + launch + verify
 .\scripts\Deploy-TcXaeShell.ps1 -SkipBuild -Launch  # redeploy an already-built vsix
 .\scripts\Deploy-TcXaeShell.ps1 -Uninstall          # remove it and clear the cache
 ```
