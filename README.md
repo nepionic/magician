@@ -84,7 +84,7 @@ Produces `Nepionic_Magician\bin\Release\Nepionic_Magician.vsix` (confirmed outpu
 
 TcXaeShell's bundled `VSIXInstaller.exe` and `VsRegEdit.exe` are both broken on this machine (see the Known issue callout below), so use manual extraction instead — the same technique documented by other TcXaeShell extensions (e.g. [TcBlack](https://github.com/Roald87/TcBlack/blob/master/docs/vsix_installation.md)).
 
-**Easiest path — use the deploy script** (`scripts/Deploy-TcXaeShell.ps1`), which does the build, side-load, launch, and REST-API verification below in one step and self-elevates (one UAC prompt) only for the `Program Files` write:
+**Easiest path — use the deploy script** (`scripts/Deploy-TcXaeShell.ps1`), which does the build, side-load, launch, and REST-API verification below in one step. Only the `Program Files` write/remove runs elevated (a UAC prompt for just that step); the build and `-Launch` itself run as your normal user, so TcXaeShell comes up unprivileged, not as admin.
 
 ```powershell
 .\scripts\Deploy-TcXaeShell.ps1                     # build + deploy only, does NOT launch TcXaeShell

@@ -10,8 +10,12 @@
     nested one), clear the MEF ComponentModelCache so it rescans, then optionally launch
     TcXaeShell and verify the REST API comes up.
 
-    Copying into "Program Files" requires admin rights. If not already elevated, the script
-    relaunches itself elevated automatically.
+    Copying into "Program Files" requires admin rights, so only that copy/remove step runs
+    elevated (a UAC prompt appears just for it) - the script itself, the build, and the
+    -Launch step all run as your normal user. This matters because TcXaeShell should run as
+    you, not as admin: launching it elevated makes it (and anything it talks to, e.g. over
+    ADS) run with admin rights it doesn't need, and can cause file/registry access mismatches
+    against your normal-user TwinCAT config.
 
 .PARAMETER Configuration
     MSBuild configuration to build. Default: Release.
@@ -61,24 +65,26 @@ param(
 $ErrorActionPreference = "Stop"
 
 # ---------------------------------------------------------------------------
-# Self-elevate: writing under Program Files needs admin.
+# Scoped elevation: only the Program Files write/remove runs elevated, in a
+# short-lived child process, so the rest of the script (including -Launch)
+# stays running as the normal, non-elevated user.
 # ---------------------------------------------------------------------------
-$currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Host "Not running elevated - relaunching as administrator..." -ForegroundColor Yellow
-    # Array-form -ArgumentList already quotes each element itself; don't add manual
-    # quotes here too or paths get double-quoted and powershell.exe silently ignores -File.
-    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath)
-    foreach ($key in $PSBoundParameters.Keys) {
-        $value = $PSBoundParameters[$key]
-        if ($value -is [switch]) {
-            if ($value.IsPresent) { $argList += "-$key" }
-        } else {
-            $argList += "-$key", $value
-        }
+function Invoke-ElevatedFileOp {
+    param([Parameter(Mandatory)][string]$Command)
+
+    $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if ($currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Invoke-Expression $Command
+        return
     }
-    $proc = Start-Process powershell.exe -ArgumentList $argList -Verb RunAs -Wait -PassThru
-    exit $proc.ExitCode
+
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+    $proc = Start-Process powershell.exe `
+        -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encoded) `
+        -Verb RunAs -Wait -PassThru
+    if ($proc.ExitCode -ne 0) {
+        throw "Elevated file operation failed with exit code $($proc.ExitCode)."
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -136,7 +142,7 @@ if ($Uninstall) {
     Get-Process TcXaeShell -ErrorAction SilentlyContinue | Stop-Process -Force
     Start-Sleep -Seconds 1
     if (Test-Path $DestDir) {
-        Remove-Item $DestDir -Recurse -Force
+        Invoke-ElevatedFileOp -Command "Remove-Item -LiteralPath '$DestDir' -Recurse -Force"
         Write-Host "Removed $DestDir" -ForegroundColor Green
     } else {
         Write-Host "$DestDir does not exist - nothing to remove." -ForegroundColor DarkGray
@@ -179,15 +185,19 @@ Get-Process TcXaeShell -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 1
 
 Write-Host "Deploying to $DestDir ..." -ForegroundColor Cyan
-if (Test-Path $DestDir) {
-    Remove-Item $DestDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
 
 # Expand-Archive is happier with a .zip extension; the vsix is a plain zip underneath.
+# Staged in %TEMP% (not under Program Files) so this copy needs no elevation.
 $tempZip = Join-Path $env:TEMP "Nepionic_Magician_deploy.zip"
 Copy-Item $VsixPath $tempZip -Force
-Expand-Archive -Path $tempZip -DestinationPath $DestDir -Force
+
+$deployCommand = @"
+if (Test-Path '$DestDir') { Remove-Item -LiteralPath '$DestDir' -Recurse -Force }
+New-Item -ItemType Directory -Path '$DestDir' -Force | Out-Null
+Expand-Archive -Path '$tempZip' -DestinationPath '$DestDir' -Force
+"@
+Invoke-ElevatedFileOp -Command $deployCommand
+
 Remove-Item $tempZip -Force
 
 Clear-ComponentModelCache
