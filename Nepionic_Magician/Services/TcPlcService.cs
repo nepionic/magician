@@ -444,10 +444,34 @@ namespace Nepionic_Magician.Services
                 throw new ApiException("Failed to set PLC state: " + ex.Message, "STATE_SET_FAILED");
             }
 
+            // OnlineApplicationState lags the command (observed live: read straight after Start() still
+            // said STOP while the PLC was already counting), so wait briefly for the expected state.
+            // ResetCold leaves the application stopped; ResetOrigin removes it from the runtime and logs
+            // the IDE out (both observed live) - after which OnlineApplicationState is no longer updated
+            // and keeps whatever it last was (seen: RUN), so for ResetOrigin being logged out is the
+            // completion signal.
+            string state = request.State.ToLowerInvariant();
+            PLC_APPSTATE expected = state == "run" ? PLC_APPSTATE.PLC_APPSTATE_RUN
+                : state == "resetorigin" ? PLC_APPSTATE.PLC_APPSTATE_NONE
+                : PLC_APPSTATE.PLC_APPSTATE_STOP;
+            bool reached = false;
+            for (int attempt = 0; attempt < 30; attempt++)
+            {
+                if (online.OnlineApplicationState == expected || (state == "resetorigin" && !online.IsLoggedIn))
+                {
+                    reached = true;
+                    break;
+                }
+
+                await Task.Delay(100);
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            }
+
             return new SetPlcStateResponse
             {
                 RequestedState = request.State,
-                CurrentState = online.OnlineApplicationState.ToString()
+                CurrentState = online.IsLoggedIn ? online.OnlineApplicationState.ToString() : "LOGGED_OUT",
+                ReachedExpectedState = reached
             };
         }
     }

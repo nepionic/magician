@@ -71,5 +71,8 @@ namespace Nepionic_Magician.Dtos
     {
         public string RequestedState { get; set; }
         public string CurrentState { get; set; }
+
+        /// <summary>Whether OnlineApplicationState reached the state the command should produce within ~3s.</summary>
+        public bool ReachedExpectedState { get; set; }
     }
 }
