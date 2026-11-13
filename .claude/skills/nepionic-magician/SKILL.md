@@ -71,8 +71,9 @@ Invoke-RestMethod "$base/solution/target" -Method Put -ContentType 'application/
 # 7. Activate configuration and restart into Run (waits for TwinCAT/devenv restart - can take ~30-90s)
 Invoke-RestMethod "$base/solution/activate" -Method Post -ContentType 'application/json' -Body (@{ force = $true } | ConvertTo-Json)
 
-# 8. Login (download + login, no dialogs)
-Invoke-RestMethod "$plc/session" -Method Post -ContentType 'application/json' -Body '{}'
+# 8. Login, no dialogs. mode: "auto" (default - online change if possible, else download, like the IDE's
+#    Login button), "onlineChange", "download", or "none". Response's appliedMode says what actually happened.
+Invoke-RestMethod "$plc/session" -Method Post -ContentType 'application/json' -Body (@{ mode = "download" } | ConvertTo-Json)
 
 # 9. Open ADS connection - AFTER login, not before (port 851 only exists post-download)
 Invoke-RestMethod "$base/ads/connection" -Method Post -ContentType 'application/json' -Body (@{ amsNetId = "10.0.0.1.1.1" } | ConvertTo-Json)
@@ -147,9 +148,9 @@ Invoke-RestMethod "$base/solution/build" -Method Post
 | GET | `/solution/state` | - | `{state, adsState}` (Config/Run) |
 | PUT | `/solution/state` | `{state}` | `"Run"` or `"Config"` |
 | PUT | `/solution/target` | `{amsNetId}` | Set the project's target AmsNetId |
-| POST | `/solution/activate` | `{force}` | Activate configuration; `force:true` also restarts into Run. **Known risk**: can crash a running UmRT and wedge the shared AMS router system-wide - see Critical Rule 19 |
 | POST | `/solution/build` | `{target?}` | Whole-solution build. `{target, errors, warnings, messages}`. `target`: `"build"` (default), `"rebuild"`, or `"clean"`. Builds the entire VS/TcXaeShell project (I/O config + every nested PLC project) - use `/solution/projects/plc/{name}/build` (below) to build just one PLC project. **The `errors` count only reflects VS's Error List, which can miss errors from a non-active build platform - always cross-check `GET /solution/output/Build`'s raw text for anything downstream will rely on** (see Critical Rule 20). Also: `target:"build"` can leave a stale incremental type-check cache for an unused platform - use `"rebuild"` if in doubt |
 | GET | `/solution/projects` | - | Raw VS-project diagnostic: `{projects: [{name, uniqueName, kind, objectTypeName}]}` - `objectTypeName` lists which `TCatSysManagerLib` interfaces `.Object` implements (e.g. `"ITcSysManager3"`). Useful for discovering a new project type's real shape empirically |
+| POST | `/solution/activate` | `{force, project?}` | Activate configuration. Activation is per TwinCAT project (`.tsproj`) - with one in the solution that's the whole solution; `project` (VS project name, see `GET /solution/projects`) picks one when there are several, omitted = first found; `force:true` also restarts into Run. **Known risk**: can crash a running UmRT and wedge the shared AMS router system-wide - see Critical Rule 19 |
 | GET | `/solution/output` | - | `{names: [...]}` - every VS Output window pane (Build, Debug, General, and a TwinCAT-specific "TwinCAT" pane with runtime/deploy diagnostics not visible anywhere else) |
 | GET | `/solution/output/{name}` | - | `{name, text}` - full text content of that pane, e.g. `/solution/output/Build` or `/solution/output/TwinCAT` |
 | GET | `/solution/projects/plc` | - | `{names: [...]}` - every PLC project instance name, both nested (under a TcXaeShell project's TIPC) and standalone (their own top-level VS project, e.g. a library) - see Critical Rule 13 |
@@ -161,11 +162,11 @@ Invoke-RestMethod "$base/solution/build" -Method Post
 **PLC project** (`/solution/projects/plc/{plcName}/...` - a solution can contain more than one PLC project, addressed by name; other project types, e.g. Safety/NC, would get their own `/solution/projects/{type}/{name}` sibling in future)
 | Method | Path | Body/Query | Notes |
 |---|---|---|---|
-| POST | `/solution/projects/plc/{plcName}/session` | `{}` | Login (download + login, no dialogs) |
+| POST | `/solution/projects/plc/{plcName}/session` | `{mode?}` | Login, no dialogs. `mode`: `"auto"` (default: online change, falling back to download if TwinCAT rejects it), `"onlineChange"` (fails with `ONLINE_CHANGE_NOT_POSSIBLE` instead of downloading), `"download"` (full download - this is "download without activation"), `"none"` (just go online). An already-open session is logged off first for every mode except `none` (Logoff doesn't stop the PLC). Returns `{online, path, appliedMode, message}`. **UNVERIFIED live** whether `FORCEONLINECHANGE` throws when an online change is impossible (what `auto` relies on) or silently downloads - check `appliedMode` against reality |
 | DELETE | `/solution/projects/plc/{plcName}/session` | - | Logout |
 | GET | `/solution/projects/plc/{plcName}/state` | - | `{appState, opState, isLoggedIn}` |
-| PUT | `/solution/projects/plc/{plcName}/state` | `{state}` | `"Run"`, `"Stop"`, or `"Reset"` |
 | POST | `/solution/projects/plc/{plcName}/build` | `{target?}` | Builds only this PLC project via `ITcPlcProject.CompileProject()` (distinct COM call from solution-level build - see Critical Rule 12, VERIFIED working). Only `target:"build"` is supported (no per-project clean/rebuild exists in TCatSysManagerLib) |
+| PUT | `/solution/projects/plc/{plcName}/state` | `{state}` | `"Run"`, `"Stop"`, `"ResetCold"` (alias `"Reset"`), or `"ResetOrigin"` (`ITcPlcOnline.Reset(PLC_RESET_TYPE_Cold/Origin)`) |
 | POST | `/solution/projects/plc/{plcName}/pous` | `{name, type, returnType?, declaration?, implementation?}` | `type`: `Program`/`FunctionBlock`/`Function`. Declaration auto-generated if omitted. Response includes `linkedToTask` - for `Program` type, automatically wires the POU into the PLC Task's call list (see Critical Rule 8). See Critical Rule 14 for `Function`-specific `vInfo` handling |
 | GET | `/solution/projects/plc/{plcName}/pous/{name}` | - | `{path, declaration, implementation}` |
 | PUT | `/solution/projects/plc/{plcName}/pous/{name}` | `{declaration?, implementation?}` | Partial update - only non-null fields written, `updated` reports which |

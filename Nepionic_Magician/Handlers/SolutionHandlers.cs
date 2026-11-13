@@ -152,7 +152,7 @@ namespace Nepionic_Magician.Handlers
             router.Register("POST", Base + "/activate", async ctx =>
             {
                 ActivateConfigurationRequest req = ctx.ReadBody<ActivateConfigurationRequest>();
-                ActivateConfigurationResponse result = await sysManager.ActivateConfigurationAsync(req.Force);
+                ActivateConfigurationResponse result = await sysManager.ActivateConfigurationAsync(req.Force, req.Project);
                 return ApiResult.Ok(result);
             });
 

@@ -35,39 +35,118 @@ namespace Nepionic_Magician.Services
             return online;
         }
 
+        // Every login compiles first and never shows a dialog; the mode only decides the transfer flag.
+        private const PLC_LOGIN_FLAGS BaseLoginFlags =
+            PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_SILENT | PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCECOMPILECODE;
+
+        /// <summary>
+        /// Login with an explicit transfer mode, mirroring the IDE's Login button: "auto" (default)
+        /// tries an online change first and falls back to a full download if TwinCAT rejects it -
+        /// the silent equivalent of the IDE's "online change or download?" prompt. "onlineChange" and
+        /// "download" force one or the other; "none" just goes online. Login() is a no-op transfer-wise
+        /// on an already-open session, so for every mode except "none" an existing session is logged
+        /// off first (Logoff does not stop the PLC). UNVERIFIED against real hardware: whether
+        /// FORCEONLINECHANGE throws when an online change is impossible (what "auto" relies on) or
+        /// silently downloads instead - retest before relying on "auto"/"onlineChange".
+        /// </summary>
         public async Task<PlcLoginResponse> LoginAsync(string plcName, PlcLoginRequest request)
         {
+            string mode = string.IsNullOrWhiteSpace(request?.Mode) ? "auto" : request.Mode.Trim().ToLowerInvariant();
+            if (mode != "auto" && mode != "onlinechange" && mode != "download" && mode != "none")
+            {
+                throw new ApiException("mode must be 'auto', 'onlineChange', 'download', or 'none'.", "INVALID_LOGIN_MODE");
+            }
+
             ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             ITcPlcOnline online = AsOnline(item);
 
-            try
+            if (online.IsLoggedIn)
             {
-                online.Login(PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_SILENT
-                    | PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEDOWNLOAD
-                    | PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCECOMPILECODE);
-            }
-            catch (Exception ex)
-            {
-                if (online.IsLoggedIn)
+                if (mode == "none")
                 {
                     return new PlcLoginResponse
                     {
                         Online = true,
                         Path = item.PathName,
+                        AppliedMode = "none",
                         Message = "Already logged into PLC runtime."
                     };
                 }
 
-                throw new ApiException("PLC login failed: " + ex.Message, "LOGIN_FAILED");
+                Logoff(online);
+            }
+
+            string applied;
+            switch (mode)
+            {
+                case "none":
+                    Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_REGULAR, "LOGIN_FAILED");
+                    applied = "none";
+                    break;
+                case "download":
+                    Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEDOWNLOAD, "LOGIN_FAILED");
+                    applied = "download";
+                    break;
+                case "onlinechange":
+                    Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEONLINECHANGE, "ONLINE_CHANGE_NOT_POSSIBLE");
+                    applied = "onlineChange";
+                    break;
+                default:
+                    try
+                    {
+                        online.Login(BaseLoginFlags | PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEONLINECHANGE);
+                        applied = "onlineChange";
+                    }
+                    catch (Exception)
+                    {
+                        // Online change not possible (e.g. changed declarations/memory layout) - fall
+                        // back to a full download, same as the IDE when it only offers "Download".
+                        if (online.IsLoggedIn)
+                        {
+                            Logoff(online);
+                        }
+
+                        Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEDOWNLOAD, "LOGIN_FAILED");
+                        applied = "download";
+                    }
+
+                    break;
             }
 
             return new PlcLoginResponse
             {
                 Online = true,
                 Path = item.PathName,
-                Message = "Logged into PLC runtime with program download (no dialogs)."
+                AppliedMode = applied,
+                Message = applied == "onlineChange" ? "Logged into PLC runtime with online change (no dialogs)."
+                    : applied == "download" ? "Logged into PLC runtime with program download (no dialogs)."
+                    : "Logged into PLC runtime (no transfer requested)."
             };
+        }
+
+        private static void Login(ITcPlcOnline online, PLC_LOGIN_FLAGS transferFlag, string errorCode)
+        {
+            try
+            {
+                online.Login(BaseLoginFlags | transferFlag);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("PLC login failed: " + ex.Message, errorCode);
+            }
+        }
+
+        private static void Logoff(ITcPlcOnline online)
+        {
+            try
+            {
+                online.Logoff();
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException("Logging off the existing PLC session failed: " + ex.Message, "LOGOUT_FAILED");
+            }
         }
 
         public async Task<PlcLogoutResponse> LogoutAsync(string plcName)
@@ -119,10 +198,16 @@ namespace Nepionic_Magician.Services
                         online.Stop();
                         break;
                     case "reset":
+                    case "resetcold":
                         online.Reset(PLC_RESET_TYPE.PLC_RESET_TYPE_Cold);
                         break;
+                    case "resetorigin":
+                        online.Reset(PLC_RESET_TYPE.PLC_RESET_TYPE_Origin);
+                        break;
                     default:
-                        throw new ApiException("state must be 'Run', 'Stop', or 'Reset'.", "INVALID_STATE");
+                        throw new ApiException(
+                            "state must be 'Run', 'Stop', 'ResetCold' (alias 'Reset'), or 'ResetOrigin'.",
+                            "INVALID_STATE");
                 }
             }
             catch (ApiException)

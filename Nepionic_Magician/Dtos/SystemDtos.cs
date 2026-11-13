@@ -65,6 +65,12 @@ namespace Nepionic_Magician.Dtos
     public sealed class ActivateConfigurationRequest
     {
         public bool Force { get; set; }
+
+        /// <summary>
+        /// Optional VS project name of the TwinCAT project (.tsproj) to activate - only needed when the
+        /// solution holds more than one. Omitted = the first TwinCAT project found (previous behaviour).
+        /// </summary>
+        public string Project { get; set; }
     }
 
     public sealed class ActivateConfigurationResponse

@@ -559,9 +559,16 @@ namespace Nepionic_Magician.Services
             return _dte;
         }
 
-        public async Task<ActivateConfigurationResponse> ActivateConfigurationAsync(bool force)
+        /// <summary>
+        /// Activation is per TwinCAT project (.tsproj) - each has its own target - so with one TwinCAT
+        /// project in the solution this activates "the whole solution". projectName picks a specific
+        /// one (by VS project name) when the solution holds several; blank keeps the cached primary.
+        /// </summary>
+        public async Task<ActivateConfigurationResponse> ActivateConfigurationAsync(bool force, string projectName)
         {
-            ITcSysManager3 sysManager = await GetSysManagerAsync();
+            ITcSysManager3 sysManager = string.IsNullOrWhiteSpace(projectName)
+                ? await GetSysManagerAsync()
+                : await LookupSysManagerByProjectNameAsync(projectName);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
 
             try
@@ -706,6 +713,28 @@ namespace Nepionic_Magician.Services
             throw new ApiException(
                 string.IsNullOrWhiteSpace(plcName) ? "No PLC project found in the solution." : $"PLC project not found: {plcName}",
                 "PLC_PROJECT_NOT_FOUND");
+        }
+
+        private async Task<ITcSysManager3> LookupSysManagerByProjectNameAsync(string projectName)
+        {
+            DTE2 dte = await GetDteAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            Projects projects = dte.Solution?.Projects;
+            if (projects != null)
+            {
+                for (int i = 1; i <= projects.Count; i++)
+                {
+                    Project project = projects.Item(i);
+                    if (string.Equals(SafeGet(() => project.Name), projectName, StringComparison.OrdinalIgnoreCase)
+                        && SafeGet(() => project.Object) is ITcSysManager3 sysManager)
+                    {
+                        return sysManager;
+                    }
+                }
+            }
+
+            throw new ApiException($"TwinCAT project not found: {projectName}", "PROJECT_NOT_FOUND");
         }
 
         /// <summary>Every ITcSysManager3-backed VS project in the solution (there can be more than one - see LookupPlcInstanceAsync).</summary>
