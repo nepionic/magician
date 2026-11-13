@@ -11,7 +11,7 @@ namespace Nepionic_Magician.Handlers
     {
         private const string Base = ServerOptions.ApiPrefix + "/solution";
 
-        public static void Register(Router router, TcSysManagerService sysManager, TcAdsService ads, TcProjectService project)
+        public static void Register(Router router, TcSysManagerService sysManager, TcAdsService ads, TcProjectService project, TcBuildService build)
         {
             router.Register("POST", Base, async ctx =>
             {
@@ -158,11 +158,8 @@ namespace Nepionic_Magician.Handlers
 
             router.Register("POST", Base + "/build", async ctx =>
             {
-                BuildRequest req = ctx.ReadBody<BuildRequest>();
-                BuildResponse result = await sysManager.BuildAsync(req);
-                return result.Errors == 0
-                    ? ApiResult.Ok(result)
-                    : ApiResult.Fail($"Build failed with {result.Errors} error(s).", "BUILD_FAILED", result);
+                BuildResponse result = await build.BuildSolutionAsync(ctx.ReadBody<BuildRequest>());
+                return BuildResult(result);
             });
 
             router.Register("GET", Base + "/output", async ctx =>
@@ -179,10 +176,23 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(new OutputPaneTextResponse { Name = name, Text = text });
             });
 
+            // Every project VS knows about, nested ones included (.tsproj, .tspproj, and the
+            // .plcproj projects TwinCAT nests under them) - each addressable by projectGuid below.
             router.Register("GET", Base + "/projects", async ctx =>
             {
-                List<SolutionProjectInfo> projects = await sysManager.GetSolutionProjectsAsync();
-                return ApiResult.Ok(new SolutionProjectListResponse { Projects = projects });
+                HierarchyProjectListResponse result = await sysManager.GetHierarchyProjectsAsync();
+                return ApiResult.Ok(result);
+            });
+
+            // {id} = project GUID, unique name without path separators (e.g. Dingo.tsproj), or a
+            // name matching exactly one project. Unique names with '' or '..' don't survive as a
+            // URL path segment (not decoded, and '..' gets normalized away) - use the GUID for those.
+            router.Register("POST", Base + "/projects/{id}/build", async ctx =>
+            {
+                // Router doesn't decode path segments; clients encode a braced GUID as %7B...%7D.
+                string id = System.Uri.UnescapeDataString(ctx.RouteParams["id"]);
+                BuildResponse result = await build.BuildProjectAsync(id, ctx.ReadBody<BuildRequest>());
+                return BuildResult(result);
             });
 
             router.Register("GET", Base + "/projects/plc", async ctx =>
@@ -197,6 +207,19 @@ namespace Nepionic_Magician.Handlers
                 CreateLibraryProjectResponse result = await project.AddLibraryProjectAsync(req);
                 return ApiResult.Ok(result);
             });
+        }
+
+        /// <summary>Success/failure is the build manager's own verdict, not the (unreliable) Error List count.</summary>
+        private static ApiResult BuildResult(BuildResponse result)
+        {
+            if (result.Succeeded)
+            {
+                return ApiResult.Ok(result);
+            }
+
+            return result.Cancelled
+                ? ApiResult.Fail("Build was cancelled.", "BUILD_CANCELLED", result)
+                : ApiResult.Fail("Build failed.", "BUILD_FAILED", result);
         }
     }
 }

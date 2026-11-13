@@ -66,6 +66,7 @@
     <Compile Include="Services\TcProjectService.cs" />
     <Compile Include="Services\RuntimeService.cs" />
     <Compile Include="Services\TcDebuggerService.cs" />
+    <Compile Include="Services\TcBuildService.cs" />
     <Compile Include="Handlers\SolutionHandlers.cs" />
     <Compile Include="Handlers\AdsHandlers.cs" />
     <Compile Include="Handlers\PlcHandlers.cs" />

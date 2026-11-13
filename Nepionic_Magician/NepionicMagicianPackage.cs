@@ -60,9 +60,10 @@ namespace Nepionic_Magician
             var projectService = new TcProjectService(sysManagerService);
             var runtimeService = new RuntimeService();
             var debuggerService = new TcDebuggerService(sysManagerService);
+            var buildService = new TcBuildService(sysManagerService);
 
             var router = new Router();
-            SolutionHandlers.Register(router, sysManagerService, adsService, projectService);
+            SolutionHandlers.Register(router, sysManagerService, adsService, projectService, buildService);
             AdsHandlers.Register(router, adsService, sysManagerService);
             PlcHandlers.Register(router, plcService, plcCodeService);
             RuntimeHandlers.Register(router, runtimeService);

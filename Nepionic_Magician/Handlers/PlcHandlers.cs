@@ -46,15 +46,6 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(result);
             });
 
-            router.Register("POST", Base + "/{plcName}/build", async ctx =>
-            {
-                BuildRequest req = ctx.ReadBody<BuildRequest>();
-                BuildResponse result = await plc.BuildAsync(ctx.RouteParams["plcName"], req);
-                return result.Errors == 0
-                    ? ApiResult.Ok(result)
-                    : ApiResult.Fail($"Build failed with {result.Errors} error(s).", "BUILD_FAILED", result);
-            });
-
             router.Register("POST", Base + "/{plcName}/libraries", async ctx =>
             {
                 AddLibraryReferenceRequest req = ctx.ReadBody<AddLibraryReferenceRequest>();

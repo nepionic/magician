@@ -225,57 +225,5 @@ namespace Nepionic_Magician.Services
                 CurrentState = online.OnlineApplicationState.ToString()
             };
         }
-
-        /// <summary>
-        /// Builds a single PLC project via ITcPlcProject.CompileProject() - the real, PLC-scoped
-        /// build entry point (confirmed via reflection over TCatSysManagerLib), as distinct from
-        /// TcSysManagerService.BuildAsync which builds the whole VS/TcXaeShell project.
-        /// CompileProject() has no clean/rebuild counterpart on this interface, so only target=build
-        /// is supported here; unlike solution-level build, this is genuinely unverified against real
-        /// hardware yet - retest before relying on it (see nepionic-magician skill notes).
-        /// </summary>
-        public async Task<BuildResponse> BuildAsync(string plcName, BuildRequest request)
-        {
-            string target = string.IsNullOrWhiteSpace(request.Target) ? "build" : request.Target.ToLowerInvariant();
-            if (target != "build")
-            {
-                throw new ApiException(
-                    "Only target=build is supported for a single PLC project - ITcPlcProject has no clean/rebuild " +
-                    "counterpart to CompileProject(). Use POST /solution/build for a solution-wide clean/rebuild.",
-                    "PLC_BUILD_TARGET_UNSUPPORTED");
-            }
-
-            ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-
-            if (!(item is ITcPlcProject plcProject))
-            {
-                // Fall back to the shallower PLC *instance* node (TIPC child) - the "<name> Project"
-                // node above turned out NOT to implement ITcPlcProject when tested live, despite
-                // being the node ITcPlcOnline/POUs/GVLs/DUTs all resolve through.
-                ITcSmTreeItem plcInstance = await _sysManagerService.LookupPlcInstanceAsync(plcName);
-                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                if (!(plcInstance is ITcPlcProject fallbackProject))
-                {
-                    throw new ApiException("PLC project node does not support CompileProject.", "PLC_PROJECT_NOT_FOUND");
-                }
-
-                plcProject = fallbackProject;
-            }
-
-            HashSet<string> preExisting = await _sysManagerService.CaptureErrorSnapshotAsync();
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-
-            try
-            {
-                plcProject.CompileProject();
-            }
-            catch (Exception ex)
-            {
-                throw new ApiException("PLC project build failed: " + ex.Message, "BUILD_FAILED");
-            }
-
-            return await _sysManagerService.DescribeBuildResultAsync(target, plcName, preExisting);
-        }
     }
 }

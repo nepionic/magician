@@ -150,7 +150,7 @@ namespace Nepionic_Magician.Http
             }
             catch (ApiException aex)
             {
-                result = ApiResult.Fail(aex.Message, aex.Code);
+                result = ApiResult.Fail(aex.Message, aex.Code, aex.Details);
                 statusCode = 502;
             }
             catch (Exception ex)

@@ -10,9 +10,18 @@ namespace Nepionic_Magician.Api
     {
         public string Code { get; }
 
+        /// <summary>Optional structured detail returned as the failure envelope's data (e.g. candidate matches).</summary>
+        public object Details { get; }
+
         public ApiException(string message, string code) : base(message)
         {
             Code = code;
+        }
+
+        public ApiException(string message, string code, object details) : base(message)
+        {
+            Code = code;
+            Details = details;
         }
     }
 }

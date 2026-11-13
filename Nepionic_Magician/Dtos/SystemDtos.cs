@@ -84,6 +84,17 @@ namespace Nepionic_Magician.Dtos
     {
         /// <summary>"build" (default), "rebuild", or "clean".</summary>
         public string Target { get; set; }
+
+        /// <summary>How long to wait for VS's build manager to report completion. Default 600.</summary>
+        public int? TimeoutSeconds { get; set; }
+    }
+
+    public sealed class BuildProjectResult
+    {
+        public string Name { get; set; }
+        public string UniqueName { get; set; }
+        public string ProjectGuid { get; set; }
+        public bool Succeeded { get; set; }
     }
 
     public sealed class BuildMessage
@@ -97,7 +108,27 @@ namespace Nepionic_Magician.Dtos
     public sealed class BuildResponse
     {
         public string Target { get; set; }
+
+        /// <summary>Unique name of the project built; null for a solution build.</summary>
         public string Project { get; set; }
+
+        public string ProjectGuid { get; set; }
+
+        /// <summary>VS build manager's own verdict (IVsUpdateSolutionEvents.UpdateSolution_Done fSucceeded, and not cancelled).</summary>
+        public bool Succeeded { get; set; }
+
+        public bool Cancelled { get; set; }
+
+        /// <summary>Per-project results from IVsUpdateSolutionEvents2.UpdateProjectCfg_Done, in completion order.</summary>
+        public List<BuildProjectResult> Projects { get; set; } = new List<BuildProjectResult>();
+
+        /// <summary>The "========== ..." lines from the Build pane, e.g. "========== Build: 1 succeeded or up-to-date, 0 failed, 0 skipped ==========".</summary>
+        public List<string> SummaryLines { get; set; } = new List<string>();
+
+        /// <summary>Full Build output pane text after the build (VS clears the pane when a build starts).</summary>
+        public string BuildPaneText { get; set; }
+
+        /// <summary>From the Error List - known to miss some errors (see skill Critical Rule 20); check BuildPaneText too.</summary>
         public int Errors { get; set; }
         public int Warnings { get; set; }
         public List<BuildMessage> Messages { get; set; } = new List<BuildMessage>();
@@ -124,17 +155,51 @@ namespace Nepionic_Magician.Dtos
         public string PlcProjectSubTypeName { get; set; }
     }
 
-    public sealed class SolutionProjectInfo
+    public sealed class HierarchyProjectInfo
     {
         public string Name { get; set; }
-        public string UniqueName { get; set; }
+
+        /// <summary>"tsproj" (TwinCAT project), "tspproj" (standalone PLC project), "plcproj" (PLC project), or the file extension otherwise - from ProjectFile.</summary>
         public string Kind { get; set; }
+
+        /// <summary>IVsSolution unique name - what SolutionBuild/IVsSolution use to identify the project.</summary>
+        public string UniqueName { get; set; }
+
+        /// <summary>Project file on disk (IVsProject.GetMkDocument of the root item), if the hierarchy is an IVsProject.</summary>
+        public string ProjectFile { get; set; }
+
+        /// <summary>VSHPROPID_TypeGuid - the project type.</summary>
+        public string TypeGuid { get; set; }
+
+        /// <summary>VSHPROPID_ProjectIDGuid - this project's own GUID (for TwinCAT: the .sln entry GUID for a .tsproj/.tspproj, the .xti/.plcproj ProjectGuid for a PLC project - to be confirmed live).</summary>
+        public string ProjectGuid { get; set; }
+
+        /// <summary>The parent project's VSHPROPID_ProjectIDGuid; null when the parent is the solution.</summary>
+        public string ParentGuid { get; set; }
+
+        /// <summary>Name of the hierarchy this one is nested under (VSHPROPID_ParentHierarchy). Ambiguous on its own - the solution and a project can share a name - so use ParentUniqueName/ParentIsSolution to identify the parent.</summary>
+        public string ParentName { get; set; }
+
+        /// <summary>Parent's IVsSolution unique name if the parent is a project; the .sln path if the parent is the solution itself.</summary>
+        public string ParentUniqueName { get; set; }
+
+        /// <summary>True if this project sits directly under the solution (its parent hierarchy is the solution).</summary>
+        public bool ParentIsSolution { get; set; }
+
+        /// <summary>Display name of the project's active configuration per the solution build manager, e.g. "Release|TwinCAT OS (x64)".</summary>
+        public string ActiveConfiguration { get; set; }
+
+        /// <summary>True if the active configuration exposes an IVsBuildableProjectCfg - i.e. VS's build manager can build/rebuild/clean it as its own project.</summary>
+        public bool Buildable { get; set; }
+
+        /// <summary>COM interfaces the automation object (VSHPROPID_ExtObject -> EnvDTE.Project.Object) implements, same format as /solution/projects.</summary>
         public string ObjectTypeName { get; set; }
     }
 
-    public sealed class SolutionProjectListResponse
+    public sealed class HierarchyProjectListResponse
     {
-        public List<SolutionProjectInfo> Projects { get; set; } = new List<SolutionProjectInfo>();
+        public int Count { get; set; }
+        public List<HierarchyProjectInfo> Projects { get; set; } = new List<HierarchyProjectInfo>();
     }
 
     public sealed class RenameTreeItemRequest

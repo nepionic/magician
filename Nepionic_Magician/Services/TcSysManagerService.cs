@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using EnvDTE;
 using EnvDTE80;
+using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Nepionic_Magician.Api;
@@ -604,61 +605,6 @@ namespace Nepionic_Magician.Services
             };
         }
 
-        private static readonly HashSet<string> ValidBuildTargets =
-            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "build", "rebuild", "clean" };
-
-        /// <summary>
-        /// Build/rebuild/clean the whole solution (the VS/TcXaeShell project - I/O config, PLC
-        /// projects, everything). Per-PLC-project builds do NOT go through here - EnvDTE.SolutionBuild
-        /// operates at VS-project granularity, and a TwinCAT solution normally has exactly one VS
-        /// project (the .tsproj) with multiple PLC projects nested inside it as tree children, so
-        /// SolutionBuild.BuildProject can't distinguish between them. Single-PLC-project builds use
-        /// ITcPlcProject.CompileProject() instead - see TcPlcService.BuildAsync.
-        /// EnvDTE.SolutionBuild only exposes Clean/Build at solution scope (confirmed via reflection
-        /// over EnvDTE.dll - no Rebuild member exists), so "rebuild" here is Clean(true) then Build(true).
-        /// </summary>
-        public async Task<BuildResponse> BuildAsync(BuildRequest request)
-        {
-            await EnsureConnectedAsync();
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-
-            if (_dte?.Solution == null)
-            {
-                throw new ApiException("No solution loaded.", "NO_PROJECT");
-            }
-
-            string target = string.IsNullOrWhiteSpace(request.Target) ? "build" : request.Target.ToLowerInvariant();
-            if (!ValidBuildTargets.Contains(target))
-            {
-                throw new ApiException(
-                    $"Invalid target '{request.Target}'. Must be one of: build, rebuild, clean.",
-                    "INVALID_BUILD_TARGET");
-            }
-
-            // Snapshot the Error List *before* building - it also accumulates unrelated,
-            // non-build entries (e.g. TwinCAT system/license messages from a prior activation) that
-            // EnvDTE gives us no way to clear, and those would otherwise be misreported as failures
-            // of this build forever after. Only entries that weren't already present go into the result.
-            HashSet<string> preExisting = SnapshotErrorDescriptions();
-
-            SolutionBuild solutionBuild = _dte.Solution.SolutionBuild;
-            switch (target)
-            {
-                case "clean":
-                    solutionBuild.Clean(true);
-                    break;
-                case "rebuild":
-                    solutionBuild.Clean(true);
-                    solutionBuild.Build(true);
-                    break;
-                default:
-                    solutionBuild.Build(true); // synchronous; blocks the UI thread for the build duration, same as a manual Build
-                    break;
-            }
-
-            return CollectBuildResult(target, null, preExisting);
-        }
-
         /// <summary>
         /// Resolves a PLC project *instance* node by name - a direct TIPC child of ANY
         /// ITcSysManager3-backed VS project in the solution, not just the cached "primary" one
@@ -873,37 +819,162 @@ namespace Nepionic_Magician.Services
         }
 
         /// <summary>
-        /// Raw VS-project-level diagnostic (a rung above the typed /solution/projects/plc collection) -
-        /// lists every project in the solution and, for COM-backed ones, which TCatSysManagerLib
-        /// interfaces its .Object actually implements. Same "discover the real shape empirically
-        /// instead of guessing" role as GET /solution/tree, one level up the resource hierarchy.
+        /// Every project VS's solution service knows about, INCLUDING nested ones (IVsSolution
+        /// GetProjectEnum with EPF_ALLPROJECTS) - DTE's Solution.Projects only sees the top level
+        /// (the .tsproj/.tspproj entries in the .sln), not the PLC projects TwinCAT nests under them
+        /// via .xti files. Every entry here is individually addressable by VS's solution build
+        /// manager (see TcBuildService). Read-only.
         /// </summary>
-        public async Task<List<SolutionProjectInfo>> GetSolutionProjectsAsync()
+        public async Task<HierarchyProjectListResponse> GetHierarchyProjectsAsync()
         {
-            DTE2 dte = await GetDteAsync();
+            List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>> projects = await EnumerateProjectHierarchiesAsync();
+
+            var response = new HierarchyProjectListResponse();
+            foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> entry in projects)
+            {
+                response.Projects.Add(entry.Value);
+            }
+
+            response.Count = response.Projects.Count;
+            return response;
+        }
+
+        /// <summary>Main-thread result: each project's live IVsHierarchy paired with its description.</summary>
+        public async Task<List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>>> EnumerateProjectHierarchiesAsync()
+        {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
 
-            var result = new List<SolutionProjectInfo>();
-            Projects projects = dte.Solution?.Projects;
-            if (projects == null)
+            var solution = Package.GetGlobalService(typeof(SVsSolution)) as IVsSolution;
+            var buildManager = Package.GetGlobalService(typeof(SVsSolutionBuildManager)) as IVsSolutionBuildManager;
+            if (solution == null)
+            {
+                throw new ApiException("Could not obtain the IVsSolution service.", "SOLUTION_SERVICE_UNAVAILABLE");
+            }
+
+            var result = new List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>>();
+            Guid ignored = Guid.Empty;
+            if (solution.GetProjectEnum((uint)__VSENUMPROJFLAGS.EPF_ALLPROJECTS, ref ignored, out IEnumHierarchies enumerator) != VSConstants.S_OK
+                || enumerator == null)
             {
                 return result;
             }
 
-            for (int i = 1; i <= projects.Count; i++)
+            var hierarchies = new IVsHierarchy[1];
+            while (enumerator.Next(1, hierarchies, out uint fetched) == VSConstants.S_OK && fetched == 1)
             {
-                Project project = projects.Item(i);
-                object obj = SafeGet(() => project.Object);
-                result.Add(new SolutionProjectInfo
-                {
-                    Name = SafeGet(() => project.Name),
-                    UniqueName = SafeGet(() => project.UniqueName),
-                    Kind = SafeGet(() => project.Kind),
-                    ObjectTypeName = DescribeProjectObject(obj)
-                });
+                IVsHierarchy hierarchy = hierarchies[0];
+                result.Add(new KeyValuePair<IVsHierarchy, HierarchyProjectInfo>(hierarchy, DescribeHierarchy(solution, buildManager, hierarchy)));
             }
 
             return result;
+        }
+
+        internal static HierarchyProjectInfo DescribeHierarchy(IVsSolution solution, IVsSolutionBuildManager buildManager, IVsHierarchy hierarchy)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            var info = new HierarchyProjectInfo
+            {
+                Name = GetHierarchyProperty(hierarchy, (int)__VSHPROPID.VSHPROPID_Name) as string
+            };
+
+            if (solution.GetUniqueNameOfProject(hierarchy, out string uniqueName) == VSConstants.S_OK)
+            {
+                info.UniqueName = uniqueName;
+            }
+
+            if (hierarchy is IVsProject project
+                && project.GetMkDocument((uint)VSConstants.VSITEMID.Root, out string projectFile) == VSConstants.S_OK)
+            {
+                info.ProjectFile = projectFile;
+            }
+
+            string extension = Path.GetExtension(info.ProjectFile ?? info.UniqueName ?? "");
+            info.Kind = string.IsNullOrEmpty(extension) ? null : extension.TrimStart('.').ToLowerInvariant();
+
+            if (hierarchy.GetGuidProperty((uint)VSConstants.VSITEMID.Root, (int)__VSHPROPID.VSHPROPID_TypeGuid, out Guid typeGuid) == VSConstants.S_OK)
+            {
+                info.TypeGuid = typeGuid.ToString("B");
+            }
+
+            info.ProjectGuid = GetProjectIdGuid(hierarchy);
+
+            if (GetHierarchyProperty(hierarchy, (int)__VSHPROPID.VSHPROPID_ParentHierarchy) is IVsHierarchy parent)
+            {
+                info.ParentName = GetHierarchyProperty(parent, (int)__VSHPROPID.VSHPROPID_Name) as string;
+
+                // The solution's own root hierarchy implements IVsSolution; projects don't.
+                if (parent is IVsSolution)
+                {
+                    info.ParentIsSolution = true;
+                    if (solution.GetSolutionInfo(out _, out string solutionFile, out _) == VSConstants.S_OK)
+                    {
+                        info.ParentUniqueName = solutionFile;
+                    }
+                }
+                else
+                {
+                    if (solution.GetUniqueNameOfProject(parent, out string parentUniqueName) == VSConstants.S_OK)
+                    {
+                        info.ParentUniqueName = parentUniqueName;
+                    }
+
+                    info.ParentGuid = GetProjectIdGuid(parent);
+                }
+            }
+
+            if (buildManager != null)
+            {
+                var activeCfg = new IVsProjectCfg[1];
+                if (buildManager.FindActiveProjectCfg(IntPtr.Zero, IntPtr.Zero, hierarchy, activeCfg) == VSConstants.S_OK
+                    && activeCfg[0] != null)
+                {
+                    if (activeCfg[0].get_DisplayName(out string cfgName) == VSConstants.S_OK)
+                    {
+                        info.ActiveConfiguration = cfgName;
+                    }
+
+                    info.Buildable = activeCfg[0].get_BuildableProjectCfg(out IVsBuildableProjectCfg buildable) == VSConstants.S_OK
+                        && buildable != null;
+                }
+            }
+
+            info.ObjectTypeName = DescribeProjectObject(
+                (GetHierarchyProperty(hierarchy, (int)__VSHPROPID.VSHPROPID_ExtObject) as Project) is Project dteProject
+                    ? SafeGet(() => dteProject.Object)
+                    : null);
+
+            return info;
+        }
+
+        internal static string GetProjectIdGuid(IVsHierarchy hierarchy)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            try
+            {
+                return hierarchy.GetGuidProperty((uint)VSConstants.VSITEMID.Root, (int)__VSHPROPID.VSHPROPID_ProjectIDGuid, out Guid guid) == VSConstants.S_OK
+                    ? guid.ToString("B")
+                    : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static object GetHierarchyProperty(IVsHierarchy hierarchy, int propId)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            try
+            {
+                return hierarchy.GetProperty((uint)VSConstants.VSITEMID.Root, propId, out object value) == VSConstants.S_OK ? value : null;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private static string DescribeProjectObject(object obj)
@@ -1000,8 +1071,9 @@ namespace Nepionic_Magician.Services
 
         /// <summary>
         /// Captures the Description of every item currently in the Error List, so a caller can build
-        /// something (e.g. ITcPlcProject.CompileProject()) and then pass this snapshot to
-        /// DescribeBuildResultAsync to report only what's new. Must be called before the build starts.
+        /// something (see TcBuildService) and then pass this snapshot to DescribeBuildResultAsync to
+        /// report only what's new - the Error List also accumulates unrelated, non-build entries (e.g.
+        /// TwinCAT system/license messages) that can't be cleared. Must be called before the build starts.
         /// </summary>
         public async Task<HashSet<string>> CaptureErrorSnapshotAsync()
         {
@@ -1011,9 +1083,8 @@ namespace Nepionic_Magician.Services
         }
 
         /// <summary>
-        /// Reads the current Error List into a BuildResponse without triggering a build - used by
-        /// TcPlcService.BuildAsync after calling ITcPlcProject.CompileProject() directly, so both
-        /// solution-level and PLC-project-level builds report errors/warnings identically.
+        /// Reads the current Error List (minus a pre-build snapshot) into a BuildResponse without
+        /// triggering a build - used by TcBuildService after the build manager reports completion.
         /// </summary>
         public async Task<BuildResponse> DescribeBuildResultAsync(string target, string projectName, HashSet<string> preExisting = null)
         {
