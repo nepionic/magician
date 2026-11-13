@@ -712,6 +712,32 @@ namespace Nepionic_Magician.Services
             return line.Trim().StartsWith("END_VAR", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>A line consisting solely of a pragma, e.g. "{attribute 'monitoring' := 'call'}".</summary>
+        private static bool IsPragmaLine(string line)
+        {
+            string trimmed = line.Trim();
+            return trimmed.Length > 1 && trimmed[0] == '{' && trimmed[trimmed.Length - 1] == '}';
+        }
+
+        /// <summary>
+        /// If lines[i] starts a run of pragma lines directly followed by a header line, returns the
+        /// index of that header; otherwise -1. TwinCAT stores a construct's attributes as the first
+        /// lines of its own DeclarationText, ABOVE the header ("{attribute 'monitoring' := 'call'}\n
+        /// PROPERTY PUBLIC Foo : INT"), so such a run belongs to the following section - without this
+        /// it was swallowed into the enclosing section's implementation (or dropped at top level).
+        /// Pragmas not directly above a header (e.g. {warning ...}/{region ...} in a body) stay as content.
+        /// </summary>
+        private static int HeaderAfterPragmas(string[] lines, int i)
+        {
+            int j = i;
+            while (j < lines.Length && IsPragmaLine(lines[j]))
+            {
+                j++;
+            }
+
+            return j > i && j < lines.Length && IsHeaderLine(lines[j]) ? j : -1;
+        }
+
         private static List<ParsedPouSection> ParsePouSource(string source)
         {
             var sections = new List<ParsedPouSection>();
@@ -724,7 +750,7 @@ namespace Nepionic_Magician.Services
             int i = 0;
             while (i < lines.Length)
             {
-                while (i < lines.Length && !IsHeaderLine(lines[i]))
+                while (i < lines.Length && !IsHeaderLine(lines[i]) && HeaderAfterPragmas(lines, i) < 0)
                 {
                     i++;
                 }
@@ -741,13 +767,25 @@ namespace Nepionic_Magician.Services
         }
 
         /// <summary>
-        /// Parses one section (header, declaration's VAR blocks, implementation, and any nested
-        /// child sections) starting at lines[i], advancing i past everything it consumed - including
-        /// its own closing END_XXX line, if one was found - so the caller resumes exactly where this
-        /// section ended.
+        /// Parses one section (leading pragmas, header, declaration's VAR blocks, implementation, and
+        /// any nested child sections) starting at lines[i], advancing i past everything it consumed -
+        /// including its own closing END_XXX line, if one was found - so the caller resumes exactly
+        /// where this section ended. lines[i] is either the header itself or the first of a run of
+        /// pragma lines directly above it (see HeaderAfterPragmas); those pragmas become the first
+        /// lines of the section's declaration, which is where TwinCAT keeps them.
         /// </summary>
         private static ParsedPouSection ParseOneSection(string[] lines, ref int i)
         {
+            var leadingPragmas = new List<string>();
+            int headerIndex = HeaderAfterPragmas(lines, i);
+            if (headerIndex >= 0)
+            {
+                for (; i < headerIndex; i++)
+                {
+                    leadingPragmas.Add(lines[i]);
+                }
+            }
+
             string headerLine = lines[i];
             string headerKeyword = ExtractHeaderKeyword(headerLine);
             string name = ExtractHeaderName(headerLine);
@@ -755,7 +793,7 @@ namespace Nepionic_Magician.Services
                 || string.Equals(headerKeyword, "SET", StringComparison.OrdinalIgnoreCase);
             i++;
 
-            var declLines = new List<string>();
+            var declLines = new List<string>(leadingPragmas);
             if (!headerIsBareKeyword)
             {
                 declLines.Add(headerLine);
@@ -797,9 +835,12 @@ namespace Nepionic_Magician.Services
 
             while (i < lines.Length && !IsClosingLine(lines[i]))
             {
-                if (IsHeaderLine(lines[i]))
+                int pragmaHeader = HeaderAfterPragmas(lines, i);
+                if (IsHeaderLine(lines[i]) || pragmaHeader >= 0)
                 {
-                    string childKeyword = ExtractHeaderKeyword(lines[i]);
+                    // For a pragma run, judge by the header below it; if that header isn't a child of
+                    // this construct, leave i at the first pragma so the caller gets the run with it.
+                    string childKeyword = ExtractHeaderKeyword(lines[pragmaHeader >= 0 ? pragmaHeader : i]);
                     if (validChildren.Contains(childKeyword ?? ""))
                     {
                         children.Add(ParseOneSection(lines, ref i));
