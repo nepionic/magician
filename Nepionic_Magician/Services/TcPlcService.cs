@@ -40,14 +40,21 @@ namespace Nepionic_Magician.Services
             PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_SILENT | PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCECOMPILECODE;
 
         /// <summary>
-        /// Login with an explicit transfer mode, mirroring the IDE's Login button: "auto" (default)
-        /// tries an online change first and falls back to a full download if TwinCAT rejects it -
-        /// the silent equivalent of the IDE's "online change or download?" prompt. "onlineChange" and
-        /// "download" force one or the other; "none" just goes online. Login() is a no-op transfer-wise
-        /// on an already-open session, so for every mode except "none" an existing session is logged
-        /// off first (Logoff does not stop the PLC). UNVERIFIED against real hardware: whether
-        /// FORCEONLINECHANGE throws when an online change is impossible (what "auto" relies on) or
-        /// silently downloads instead - retest before relying on "auto"/"onlineChange".
+        /// Login with a transfer mode, reporting what TwinCAT ACTUALLY did (appliedMode) rather than
+        /// what was asked - verified live against UmRT that the flags don't determine it:
+        ///  - unchanged code: no transfer at all, even with FORCEDOWNLOAD (the PLC kept running);
+        ///  - FORCEONLINECHANGE with no application on the runtime: TwinCAT silently does a full
+        ///    download - Login() does NOT throw;
+        ///  - FORCEONLINECHANGE with an online-change-capable edit: online change.
+        /// So the result is detected from the PLC's own TwinCAT_SystemInfoVarList._AppInfo, read over
+        /// ADS before and after: application appeared -> download; OnlineChangeCnt increased -> online
+        /// change; AppTimestamp changed without that -> download; nothing changed -> none.
+        ///
+        /// "auto" (default) and "onlineChange" both use FORCEONLINECHANGE (TwinCAT itself falls back
+        /// to a download when it must). "onlineChange" refuses up front when there is no application on
+        /// the runtime, and fails with ONLINE_CHANGE_NOT_POSSIBLE if TwinCAT downloaded anyway - the
+        /// download has then already happened, which the error says. "download" uses FORCEDOWNLOAD;
+        /// "none" just goes online. An open session is logged off first (Logoff does not stop the PLC).
         /// </summary>
         public async Task<PlcLoginResponse> LoginAsync(string plcName, PlcLoginRequest request)
         {
@@ -58,71 +65,289 @@ namespace Nepionic_Magician.Services
             }
 
             ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
+            ITcSmTreeItem instance = await _sysManagerService.LookupPlcInstanceAsync(plcName);
+            string netId = await _sysManagerService.GetTargetNetIdAsync();
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             ITcPlcOnline online = AsOnline(item);
 
+            int adsPort = (instance as ITcPlcProjectInternal)?.AdsPort ?? (item as ITcPlcProjectInternal)?.AdsPort ?? 0;
+            if (adsPort == 0)
+            {
+                throw new ApiException($"Could not determine the ADS port of PLC project '{plcName}'.", "PLC_ADS_PORT_UNKNOWN");
+            }
+
+            if (online.IsLoggedIn && mode == "none")
+            {
+                return new PlcLoginResponse
+                {
+                    Online = true,
+                    Path = item.PathName,
+                    RequestedMode = mode,
+                    AppliedMode = "none",
+                    Message = "Already logged into PLC runtime."
+                };
+            }
+
+            PlcAppInfo before = await ReadAppInfoAsync(netId, adsPort);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            if (mode == "onlinechange" && !before.Present)
+            {
+                throw new ApiException(
+                    $"Online change not possible: no application on the runtime ({netId}:{adsPort}: {before.Error}). TwinCAT would download instead - use mode 'download' or 'auto'.",
+                    "ONLINE_CHANGE_NOT_POSSIBLE");
+            }
+
             if (online.IsLoggedIn)
             {
-                if (mode == "none")
-                {
-                    return new PlcLoginResponse
-                    {
-                        Online = true,
-                        Path = item.PathName,
-                        AppliedMode = "none",
-                        Message = "Already logged into PLC runtime."
-                    };
-                }
-
                 Logoff(online);
             }
 
-            string applied;
-            switch (mode)
+            PLC_LOGIN_FLAGS transfer = mode == "download" ? PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEDOWNLOAD
+                : mode == "none" ? PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_REGULAR
+                : PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEONLINECHANGE;
+
+            var downloadEvents = new DownloadEventRecorder(item);
+            try
             {
-                case "none":
-                    Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_REGULAR, "LOGIN_FAILED");
-                    applied = "none";
-                    break;
-                case "download":
-                    Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEDOWNLOAD, "LOGIN_FAILED");
-                    applied = "download";
-                    break;
-                case "onlinechange":
-                    Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEONLINECHANGE, "ONLINE_CHANGE_NOT_POSSIBLE");
-                    applied = "onlineChange";
-                    break;
-                default:
-                    try
-                    {
-                        online.Login(BaseLoginFlags | PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEONLINECHANGE);
-                        applied = "onlineChange";
-                    }
-                    catch (Exception)
-                    {
-                        // Online change not possible (e.g. changed declarations/memory layout) - fall
-                        // back to a full download, same as the IDE when it only offers "Download".
-                        if (online.IsLoggedIn)
-                        {
-                            Logoff(online);
-                        }
-
-                        Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEDOWNLOAD, "LOGIN_FAILED");
-                        applied = "download";
-                    }
-
-                    break;
+                Login(online, transfer, "LOGIN_FAILED");
+            }
+            finally
+            {
+                downloadEvents.Detach();
             }
 
-            return new PlcLoginResponse
+            PlcAppInfo after = await ReadAppInfoAsync(netId, adsPort);
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            // Primary evidence: TwinCAT's own AfterApplicationDownload event (KindOf = Download /
+            // OnlineChange). _AppInfo is the fallback - it does NOT change when a download replaces an
+            // existing application (verified live), so on its own it reads such a download as "none".
+            string applied;
+            string source;
+            if (downloadEvents.Attached)
             {
-                Online = true,
+                source = "downloadEvent";
+                applied = downloadEvents.Kinds.Contains("Download") ? "download"
+                    : downloadEvents.Kinds.Contains("OnlineChange") ? "onlineChange"
+                    : "none";
+            }
+            else
+            {
+                source = "appInfo";
+                applied = DetectTransfer(before, after);
+            }
+
+            var response = new PlcLoginResponse
+            {
+                Online = online.IsLoggedIn,
                 Path = item.PathName,
+                RequestedMode = mode,
                 AppliedMode = applied,
-                Message = applied == "onlineChange" ? "Logged into PLC runtime with online change (no dialogs)."
-                    : applied == "download" ? "Logged into PLC runtime with program download (no dialogs)."
-                    : "Logged into PLC runtime (no transfer requested)."
+                DetectionSource = source,
+                DownloadEvents = downloadEvents.Kinds,
+                DownloadEventError = downloadEvents.Error,
+                Before = before.ToDto(),
+                After = after.ToDto(),
+                Message = applied == "onlineChange" ? "Logged in; TwinCAT performed an online change."
+                    : applied == "download" ? "Logged in; TwinCAT performed a full download (variables re-initialised)."
+                    : applied == "none" ? "Logged in; nothing was transferred (the runtime already had this code)."
+                    : "Logged in; could not read the application info afterwards, so what was transferred is unknown."
             };
+
+            if (mode == "onlinechange" && applied == "download")
+            {
+                throw new ApiException(
+                    "Online change not possible: TwinCAT performed a full download instead (variables re-initialised). It has already happened.",
+                    "ONLINE_CHANGE_NOT_POSSIBLE",
+                    response);
+            }
+
+            return response;
+        }
+
+        /// <summary>
+        /// Records CODESYS's AfterApplicationDownload events while a Login() runs - on the online
+        /// MANAGER (IOnlineManager2, OnlineWin.dll), which raises them for any application, taken from
+        /// _3S.CoDeSys.Core.SystemInstances.OnlineMgr (SystemInstances.dll). The PLC project node can't
+        /// be used: it is a native COM object (System.__ComObject), not the managed TcProjectItemAdapter.
+        /// ITcPlcOnline.Login runs LoginSelectedApplicationCommand.ExecuteBatch synchronously, so the
+        /// events fire inside the call, on this thread, and only one login runs at a time. All by
+        /// reflection, so nothing binds to a specific TwinCAT build; if a step fails, Attached stays
+        /// false and Error says why, and the caller falls back to _AppInfo.
+        /// </summary>
+        private sealed class DownloadEventRecorder
+        {
+            private readonly object _application;
+            private readonly System.Reflection.EventInfo _event;
+            private readonly Delegate _handler;
+
+            public bool Attached { get; private set; }
+            public string Error { get; private set; }
+            public List<string> Kinds { get; } = new List<string>();
+
+            public DownloadEventRecorder(object projectNode)
+            {
+                try
+                {
+                    Type systemInstances = null;
+                    foreach (System.Reflection.Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        systemInstances = assembly.GetType("_3S.CoDeSys.Core.SystemInstances", false);
+                        if (systemInstances != null)
+                        {
+                            break;
+                        }
+                    }
+
+                    if (systemInstances == null)
+                    {
+                        Error = "_3S.CoDeSys.Core.SystemInstances is not loaded.";
+                        return;
+                    }
+
+                    _application = systemInstances.GetProperty("OnlineMgrOrNull")?.GetValue(null);
+                    if (_application == null)
+                    {
+                        Error = "SystemInstances.OnlineMgrOrNull is null.";
+                        return;
+                    }
+
+                    Type itf = Array.Find(_application.GetType().GetInterfaces(), t => t.Name == "IOnlineManager2");
+                    _event = itf?.GetEvent("AfterApplicationDownload");
+                    if (_event == null)
+                    {
+                        Error = $"No IOnlineManager2.AfterApplicationDownload on {_application.GetType().FullName}.";
+                        return;
+                    }
+
+                    // (object, EventArgs) binds to (object, OnlineEventArgs) by parameter contravariance.
+                    _handler = Delegate.CreateDelegate(_event.EventHandlerType, this, GetType().GetMethod(nameof(OnAfterDownload)));
+                    _event.AddEventHandler(_application, _handler);
+                    Attached = true;
+                }
+                catch (Exception ex)
+                {
+                    Error = (ex.InnerException ?? ex).Message;
+                    Attached = false;
+                }
+            }
+
+            public void OnAfterDownload(object sender, EventArgs e)
+            {
+                try
+                {
+                    object kind = e?.GetType().GetProperty("KindOf")?.GetValue(e);
+                    object failure = e?.GetType().GetProperty("DownloadException")?.GetValue(e);
+                    Kinds.Add((kind?.ToString() ?? "Unknown") + (failure is Exception ex ? " (failed: " + ex.Message + ")" : ""));
+                }
+                catch
+                {
+                    Kinds.Add("Unknown");
+                }
+            }
+
+            public void Detach()
+            {
+                if (Attached)
+                {
+                    try
+                    {
+                        _event.RemoveEventHandler(_application, _handler);
+                    }
+                    catch
+                    {
+                        // best effort - the recorder is discarded either way
+                    }
+                }
+            }
+        }
+
+        private static string DetectTransfer(PlcAppInfo before, PlcAppInfo after)
+        {
+            if (!after.Present)
+            {
+                return "unknown";
+            }
+
+            if (!before.Present)
+            {
+                return "download";
+            }
+
+            if (after.OnlineChangeCount > before.OnlineChangeCount)
+            {
+                return "onlineChange";
+            }
+
+            if (after.AppTimestamp != before.AppTimestamp || after.OnlineChangeCount < before.OnlineChangeCount)
+            {
+                return "download";
+            }
+
+            return "none";
+        }
+
+        private sealed class PlcAppInfo
+        {
+            public bool Present;
+            public uint OnlineChangeCount;
+            public uint AppTimestamp;
+            public string Error;
+
+            public PlcAppInfoDto ToDto()
+            {
+                return new PlcAppInfoDto
+                {
+                    Present = Present,
+                    OnlineChangeCount = Present ? OnlineChangeCount : (uint?)null,
+                    AppTimestamp = Present ? DateTimeOffset.FromUnixTimeSeconds(AppTimestamp).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss") : null,
+                    Error = Error
+                };
+            }
+        }
+
+        /// <summary>
+        /// Reads _AppInfo.OnlineChangeCnt / AppTimestamp (DT = seconds since 1970) on a private,
+        /// short-lived ADS connection, off the UI thread - independent of the shared /ads/connection.
+        /// Any failure (most commonly: no application on that port) reads as Present=false.
+        /// </summary>
+        private static Task<PlcAppInfo> ReadAppInfoAsync(string netId, int port)
+        {
+            return Task.Run(() =>
+            {
+                try
+                {
+                    using (var client = new TwinCAT.Ads.AdsClient())
+                    {
+                        client.Timeout = 2000;
+                        client.Connect(netId, port);
+                        return new PlcAppInfo
+                        {
+                            Present = true,
+                            OnlineChangeCount = ReadUInt(client, "TwinCAT_SystemInfoVarList._AppInfo.OnlineChangeCnt"),
+                            AppTimestamp = ReadUInt(client, "TwinCAT_SystemInfoVarList._AppInfo.AppTimestamp")
+                        };
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return new PlcAppInfo { Present = false, Error = ex.Message };
+                }
+            });
+        }
+
+        private static uint ReadUInt(TwinCAT.Ads.AdsClient client, string symbol)
+        {
+            uint handle = client.CreateVariableHandle(symbol);
+            try
+            {
+                return (uint)client.ReadAny(handle, typeof(uint));
+            }
+            finally
+            {
+                client.DeleteVariableHandle(handle);
+            }
         }
 
         private static void Login(ITcPlcOnline online, PLC_LOGIN_FLAGS transferFlag, string errorCode)
