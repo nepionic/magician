@@ -508,7 +508,20 @@ namespace Nepionic_Magician.Services
             var lines = new List<string>();
             if (synthesizedHeader != null)
             {
+                // A Get/Set declaration can start with pragmas ({attribute 'TcRpcEnable'}): emit them ABOVE
+                // the synthesized GET/SET line, the same place they sit for METHOD/PROPERTY headers, so the
+                // parser hands them back to this accessor. Emitting them below the header made them (and
+                // the rest of the declaration) parse as implementation - a real round-trip bug, seen live.
+                string[] declLines = declaration.Replace("\r\n", "\n").Split('\n');
+                int firstNonPragma = 0;
+                while (firstNonPragma < declLines.Length && IsPragmaLine(declLines[firstNonPragma]))
+                {
+                    lines.Add(declLines[firstNonPragma]);
+                    firstNonPragma++;
+                }
+
                 lines.Add(synthesizedHeader);
+                declaration = string.Join("\n", declLines, firstNonPragma, declLines.Length - firstNonPragma);
             }
 
             lines.Add(declaration);
@@ -892,6 +905,14 @@ namespace Nepionic_Magician.Services
             // meant DeclarationText ended up empty and the VAR block landed in ImplementationText,
             // which TwinCAT would reject at build time even though CreateChild/property-set here
             // don't validate immediately.
+            // Pragmas right after a bare GET/SET line are also declaration (source written by an older
+            // version of this endpoint put an accessor's pragmas there).
+            while (headerIsBareKeyword && i < lines.Length && IsPragmaLine(lines[i]))
+            {
+                declLines.Add(lines[i]);
+                i++;
+            }
+
             if (i < lines.Length && AccessModifiers.Contains(lines[i].Trim()))
             {
                 declLines.Add(lines[i]);
