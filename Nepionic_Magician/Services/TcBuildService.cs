@@ -80,13 +80,14 @@ namespace Nepionic_Magician.Services
                     "CLEAN_NOT_SUPPORTED");
             }
 
-            // Cleaning a logged-in PLC project fails with no reason given anywhere (observed live: build
-            // manager reports the project failed, Build pane/TwinCAT pane/Error List say nothing) -
-            // CODESYS's own Clean is disabled while the application is logged in. Refuse up front.
-            if (target == "clean" && info.Kind == "plcproj" && await IsPlcLoggedInAsync(project.Key))
+            // Building, rebuilding or cleaning a logged-in PLC project fails with no reason given
+            // anywhere (observed live for clean and for build: the build manager reports the project
+            // failed in ~0.05s, Build pane/TwinCAT pane/Error List say nothing) - CODESYS's own Clean is
+            // disabled while the application is logged in. Refuse up front with the actual reason.
+            if (info.Kind == "plcproj" && await IsPlcLoggedInAsync(project.Key))
             {
                 throw new ApiException(
-                    $"PLC project '{info.Name}' is logged in; log out before cleaning it.",
+                    $"PLC project '{info.Name}' is logged in; log out before {target}ing it (logging out does not stop the PLC).",
                     "PLC_LOGGED_IN");
             }
 

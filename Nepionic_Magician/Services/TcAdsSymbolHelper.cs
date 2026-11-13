@@ -24,12 +24,30 @@ namespace Nepionic_Magician.Services
             return loader;
         }
 
-        public static async Task<DynamicSymbol> FindSymbolAsync(AdsClient client, string path)
+        /// <summary>
+        /// The loaded symbol table, or SYMBOLS_UNAVAILABLE when the port has none to upload - most
+        /// commonly no application on it (e.g. after a PLC Reset Origin, verified live); the
+        /// result's Symbols is then null rather than empty.
+        /// </summary>
+        public static async Task<ISymbolCollection<ISymbol>> GetSymbolsOrThrowAsync(AdsClient client)
         {
             IAdsSymbolLoader loader = await GetSymbolLoaderAsync(client).ConfigureAwait(false);
             var result = await loader.GetSymbolsAsync(CancellationToken.None).ConfigureAwait(false);
+            if (result?.Symbols == null)
+            {
+                throw new ApiException(
+                    $"No symbols available on ADS port {client.Address?.Port} - is an application loaded on it?",
+                    "SYMBOLS_UNAVAILABLE");
+            }
 
-            if (!(result.Symbols[path] is DynamicSymbol symbol))
+            return result.Symbols;
+        }
+
+        public static async Task<DynamicSymbol> FindSymbolAsync(AdsClient client, string path)
+        {
+            ISymbolCollection<ISymbol> symbols = await GetSymbolsOrThrowAsync(client).ConfigureAwait(false);
+
+            if (!(symbols[path] is DynamicSymbol symbol))
             {
                 throw new ApiException($"Symbol not found: {path}", "SYMBOL_NOT_FOUND");
             }

@@ -110,10 +110,9 @@ namespace Nepionic_Magician.Services
                 ? null
                 : TcAdsSymbolHelper.WildcardToRegex(filter);
 
-            IAdsSymbolLoader loader = await TcAdsSymbolHelper.GetSymbolLoaderAsync(client);
-            var result = await loader.GetSymbolsAsync(CancellationToken.None);
+            ISymbolCollection<ISymbol> symbols = await TcAdsSymbolHelper.GetSymbolsOrThrowAsync(client);
 
-            foreach (DynamicSymbol symbol in result.Symbols)
+            foreach (DynamicSymbol symbol in symbols)
             {
                 CollectSymbols(symbol, regex, response.Symbols, 0);
             }
