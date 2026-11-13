@@ -173,8 +173,10 @@ namespace Nepionic_Magician.Handlers
 
             router.Register("GET", Base + "/output/{name}", async ctx =>
             {
-                string text = await sysManager.GetOutputPaneTextAsync(ctx.RouteParams["name"]);
-                return ApiResult.Ok(new OutputPaneTextResponse { Name = ctx.RouteParams["name"], Text = text });
+                // Router doesn't decode path segments - "Build%20Order" must become "Build Order".
+                string name = System.Uri.UnescapeDataString(ctx.RouteParams["name"]);
+                string text = await sysManager.GetOutputPaneTextAsync(name);
+                return ApiResult.Ok(new OutputPaneTextResponse { Name = name, Text = text });
             });
 
             router.Register("GET", Base + "/projects", async ctx =>
