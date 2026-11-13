@@ -68,7 +68,7 @@ namespace Nepionic_Magician.Services
         public async Task<BuildResponse> BuildProjectAsync(string id, BuildRequest request)
         {
             string target = ParseTarget(request);
-            KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project = await ResolveProjectAsync(id);
+            KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project = await _sysManagerService.ResolveProjectAsync(id);
             HierarchyProjectInfo info = project.Value;
 
             // Mirrors the UI: Clean is greyed out for TwinCAT projects (.tsproj) and standalone PLC
@@ -158,78 +158,6 @@ namespace Nepionic_Magician.Services
                 default:
                     return (uint)VSSOLNBUILDUPDATEFLAGS.SBF_OPERATION_BUILD;
             }
-        }
-
-        private async Task<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>> ResolveProjectAsync(string id)
-        {
-            if (string.IsNullOrWhiteSpace(id))
-            {
-                throw new ApiException("Project id is required (GUID, unique name, or unambiguous name).", "PROJECT_ID_REQUIRED");
-            }
-
-            List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>> projects = await _sysManagerService.EnumerateProjectHierarchiesAsync();
-
-            if (Guid.TryParse(id, out Guid wanted))
-            {
-                foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
-                {
-                    if (Guid.TryParse(project.Value.ProjectGuid, out Guid guid) && guid == wanted)
-                    {
-                        return project;
-                    }
-                }
-
-                throw new ApiException($"No project with GUID {wanted:B}.", "PROJECT_NOT_FOUND", Candidates(projects));
-            }
-
-            foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
-            {
-                if (string.Equals(project.Value.UniqueName, id, StringComparison.OrdinalIgnoreCase))
-                {
-                    return project;
-                }
-            }
-
-            var byName = new List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>>();
-            foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
-            {
-                if (string.Equals(project.Value.Name, id, StringComparison.OrdinalIgnoreCase))
-                {
-                    byName.Add(project);
-                }
-            }
-
-            if (byName.Count == 1)
-            {
-                return byName[0];
-            }
-
-            if (byName.Count > 1)
-            {
-                throw new ApiException(
-                    $"'{id}' matches {byName.Count} projects - use the project GUID instead.",
-                    "PROJECT_AMBIGUOUS",
-                    Candidates(byName));
-            }
-
-            throw new ApiException($"Project not found: {id}", "PROJECT_NOT_FOUND", Candidates(projects));
-        }
-
-        private static List<object> Candidates(List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>> projects)
-        {
-            var candidates = new List<object>();
-            foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
-            {
-                candidates.Add(new
-                {
-                    name = project.Value.Name,
-                    uniqueName = project.Value.UniqueName,
-                    projectGuid = project.Value.ProjectGuid,
-                    kind = project.Value.Kind
-                });
-            }
-
-            return candidates;
         }
 
         private async Task<BuildResponse> RunBuildAsync(

@@ -64,19 +64,36 @@ namespace Nepionic_Magician.Dtos
 
     public sealed class ActivateConfigurationRequest
     {
+        /// <summary>Restart TwinCAT into Run after activating (the new configuration only takes effect then). Default false.</summary>
+        public bool? Restart { get; set; }
+
+        /// <summary>Older name for Restart, still accepted.</summary>
         public bool Force { get; set; }
 
         /// <summary>
-        /// Optional VS project name of the TwinCAT project (.tsproj) to activate - only needed when the
-        /// solution holds more than one. Omitted = the first TwinCAT project found (previous behaviour).
+        /// Optional TwinCAT project (.tsproj) to activate: project GUID, unique name, or a name matching
+        /// exactly one project (same resolution as /solution/projects/{id}/build). Omitted = the first
+        /// TwinCAT project in the solution.
         /// </summary>
         public string Project { get; set; }
+
+        /// <summary>How long to wait for the target to report Run after a restart. Default 60.</summary>
+        public int? TimeoutSeconds { get; set; }
     }
 
     public sealed class ActivateConfigurationResponse
     {
         public bool Activated { get; set; }
         public bool Restarted { get; set; }
+
+        /// <summary>Unique name of the TwinCAT project whose configuration was activated.</summary>
+        public string Project { get; set; }
+
+        public string TargetNetId { get; set; }
+
+        /// <summary>Target system state (ADS port 10000) when the call returned - after a restart, the state it reached within the timeout.</summary>
+        public string SystemState { get; set; }
+
         public string Message { get; set; }
     }
 

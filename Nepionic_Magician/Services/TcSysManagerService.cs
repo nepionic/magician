@@ -661,16 +661,47 @@ namespace Nepionic_Magician.Services
         }
 
         /// <summary>
-        /// Activation is per TwinCAT project (.tsproj) - each has its own target - so with one TwinCAT
-        /// project in the solution this activates "the whole solution". projectName picks a specific
-        /// one (by VS project name) when the solution holds several; blank keeps the cached primary.
+        /// Activates a TwinCAT project's configuration on its target (ITcSysManager.ActivateConfiguration),
+        /// optionally restarting TwinCAT into Run (StartRestartTwinCAT). Activation is per TwinCAT
+        /// project (.tsproj) - each has its own target. Verified live against UmRT_Default: activation
+        /// alone rewrites the target's Boot\CurrentConfig.* and leaves the running system untouched (Run,
+        /// PLC kept running); with restart, TwinCAT restarts (state unreadable for a few seconds) and the
+        /// PLC restarts from its boot project (variables re-initialised); devenv survived both, and no
+        /// dialog appeared. With restart, waits for the target to go down and come back to Run.
+        /// A standalone PLC project (.tspproj) has no target and is refused.
         /// </summary>
-        public async Task<ActivateConfigurationResponse> ActivateConfigurationAsync(bool force, string projectName)
+        public async Task<ActivateConfigurationResponse> ActivateConfigurationAsync(ActivateConfigurationRequest request)
         {
-            ITcSysManager3 sysManager = string.IsNullOrWhiteSpace(projectName)
-                ? await GetSysManagerAsync()
-                : await LookupSysManagerByProjectNameAsync(projectName);
+            bool restart = request.Restart ?? request.Force;
+            KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project;
+            if (string.IsNullOrWhiteSpace(request.Project))
+            {
+                project = (await EnumerateProjectHierarchiesAsync()).Find(p => p.Value.Kind == "tsproj");
+                if (project.Key == null)
+                {
+                    throw new ApiException("No TwinCAT project (.tsproj) in the solution.", "NO_PROJECT");
+                }
+            }
+            else
+            {
+                project = await ResolveProjectAsync(request.Project);
+            }
+
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (project.Value.Kind != "tsproj")
+            {
+                throw new ApiException(
+                    $"'{project.Value.UniqueName}' is a .{project.Value.Kind}, not a TwinCAT project (.tsproj) - only a TwinCAT project has a target to activate.",
+                    "ACTIVATION_NOT_SUPPORTED");
+            }
+
+            if (!(GetHierarchyProperty(project.Key, (int)__VSHPROPID.VSHPROPID_ExtObject) is Project dteProject)
+                || !(SafeGet(() => dteProject.Object) is ITcSysManager3 sysManager))
+            {
+                throw new ApiException($"Could not get the TwinCAT System Manager for '{project.Value.UniqueName}'.", "NO_PROJECT");
+            }
+
+            string netId = SafeGet(() => sysManager.GetTargetNetId());
 
             try
             {
@@ -681,13 +712,11 @@ namespace Nepionic_Magician.Services
                 throw new ApiException("Activation failed: " + ex.Message, "ACTIVATION_FAILED");
             }
 
-            bool restarted = false;
-            if (force)
+            if (restart)
             {
                 try
                 {
                     sysManager.StartRestartTwinCAT();
-                    restarted = true;
                 }
                 catch (System.Exception ex)
                 {
@@ -695,14 +724,69 @@ namespace Nepionic_Magician.Services
                 }
             }
 
+            string state;
+            if (restart)
+            {
+                int timeoutSeconds = request.TimeoutSeconds > 0 ? request.TimeoutSeconds.Value : 60;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+
+                // StartRestartTwinCAT returns as soon as the restart is requested, so a Run read straight
+                // away can still be the old system - first wait (briefly) to see it go down.
+                do
+                {
+                    state = await ReadSystemStateAsync(netId);
+                    if (state != "Run")
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(250);
+                }
+                while (watch.Elapsed < TimeSpan.FromSeconds(5));
+
+                while (state != "Run" && watch.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
+                {
+                    await Task.Delay(1000);
+                    state = await ReadSystemStateAsync(netId);
+                }
+            }
+            else
+            {
+                state = await ReadSystemStateAsync(netId);
+            }
+
             return new ActivateConfigurationResponse
             {
                 Activated = true,
-                Restarted = restarted,
-                Message = restarted
-                    ? "Configuration activated and TwinCAT restarted into Run."
-                    : "Configuration activated. Call with force=true to also restart into Run."
+                Restarted = restart,
+                Project = project.Value.UniqueName,
+                TargetNetId = netId,
+                SystemState = state ?? "Unreachable",
+                Message = restart
+                    ? (state == "Run" ? "Configuration activated; TwinCAT restarted and is back in Run." : "Configuration activated and restart requested, but the target did not report Run within the timeout.")
+                    : "Configuration activated (written to the target). It takes effect when TwinCAT restarts - pass restart:true to restart now."
             };
+        }
+
+        /// <summary>Target system state (ADS port 10000) on a short-lived connection, off the UI thread; null if unreachable (e.g. mid-restart).</summary>
+        private static Task<string> ReadSystemStateAsync(string netId)
+        {
+            return Task.Run(() =>
+            {
+                try
+                {
+                    using (var client = new TwinCAT.Ads.AdsClient())
+                    {
+                        client.Timeout = 2000;
+                        client.Connect(netId, 10000);
+                        return client.ReadState().AdsState.ToString();
+                    }
+                }
+                catch
+                {
+                    return (string)null;
+                }
+            });
         }
 
         /// <summary>
@@ -759,28 +843,6 @@ namespace Nepionic_Magician.Services
             throw new ApiException(
                 string.IsNullOrWhiteSpace(plcName) ? "No PLC project found in the solution." : $"PLC project not found: {plcName}",
                 "PLC_PROJECT_NOT_FOUND");
-        }
-
-        private async Task<ITcSysManager3> LookupSysManagerByProjectNameAsync(string projectName)
-        {
-            DTE2 dte = await GetDteAsync();
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-
-            Projects projects = dte.Solution?.Projects;
-            if (projects != null)
-            {
-                for (int i = 1; i <= projects.Count; i++)
-                {
-                    Project project = projects.Item(i);
-                    if (string.Equals(SafeGet(() => project.Name), projectName, StringComparison.OrdinalIgnoreCase)
-                        && SafeGet(() => project.Object) is ITcSysManager3 sysManager)
-                    {
-                        return sysManager;
-                    }
-                }
-            }
-
-            throw new ApiException($"TwinCAT project not found: {projectName}", "PROJECT_NOT_FOUND");
         }
 
         /// <summary>Every ITcSysManager3-backed VS project in the solution (there can be more than one - see LookupPlcInstanceAsync).</summary>
@@ -967,6 +1029,84 @@ namespace Nepionic_Magician.Services
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Resolves a project by GUID (with or without braces), IVsSolution unique name, or a name that
+        /// matches exactly one project - names are not unique (the solution and a project can share
+        /// one; so can PLC projects in different TwinCAT projects), so an ambiguous name is rejected
+        /// with the candidates instead of guessed. Shared by the build and activation endpoints.
+        /// </summary>
+        public async Task<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>> ResolveProjectAsync(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                throw new ApiException("Project id is required (GUID, unique name, or unambiguous name).", "PROJECT_ID_REQUIRED");
+            }
+
+            List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>> projects = await EnumerateProjectHierarchiesAsync();
+
+            if (Guid.TryParse(id, out Guid wanted))
+            {
+                foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
+                {
+                    if (Guid.TryParse(project.Value.ProjectGuid, out Guid guid) && guid == wanted)
+                    {
+                        return project;
+                    }
+                }
+
+                throw new ApiException($"No project with GUID {wanted:B}.", "PROJECT_NOT_FOUND", Candidates(projects));
+            }
+
+            foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
+            {
+                if (string.Equals(project.Value.UniqueName, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    return project;
+                }
+            }
+
+            var byName = new List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>>();
+            foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
+            {
+                if (string.Equals(project.Value.Name, id, StringComparison.OrdinalIgnoreCase))
+                {
+                    byName.Add(project);
+                }
+            }
+
+            if (byName.Count == 1)
+            {
+                return byName[0];
+            }
+
+            if (byName.Count > 1)
+            {
+                throw new ApiException(
+                    $"'{id}' matches {byName.Count} projects - use the project GUID instead.",
+                    "PROJECT_AMBIGUOUS",
+                    Candidates(byName));
+            }
+
+            throw new ApiException($"Project not found: {id}", "PROJECT_NOT_FOUND", Candidates(projects));
+        }
+
+        private static List<object> Candidates(List<KeyValuePair<IVsHierarchy, HierarchyProjectInfo>> projects)
+        {
+            var candidates = new List<object>();
+            foreach (KeyValuePair<IVsHierarchy, HierarchyProjectInfo> project in projects)
+            {
+                candidates.Add(new
+                {
+                    name = project.Value.Name,
+                    uniqueName = project.Value.UniqueName,
+                    projectGuid = project.Value.ProjectGuid,
+                    kind = project.Value.Kind
+                });
+            }
+
+            return candidates;
         }
 
         internal static HierarchyProjectInfo DescribeHierarchy(IVsSolution solution, IVsSolutionBuildManager buildManager, IVsHierarchy hierarchy)
