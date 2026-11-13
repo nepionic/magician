@@ -68,6 +68,7 @@ namespace Nepionic_Magician
             PlcHandlers.Register(router, plcService, plcCodeService);
             RuntimeHandlers.Register(router, runtimeService);
             DebuggerHandlers.Register(router, debuggerService);
+            IdeHandlers.Register(router, sysManagerService);
 
             var httpServer = new HttpServer(router);
             if (outputPane != null)

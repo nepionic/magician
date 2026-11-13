@@ -218,6 +218,7 @@ Invoke-RestMethod "$base/solution/build" -Method Post
 **Debugger** (`/debugger/*` - EnvDTE.Debugger automation, plus in-process command invocation for the embedded CODESYS PLC editor; real IEC breakpoints/stepping are NOT reachable this way, see Critical Rule 18)
 | Method | Path | Body/Query | Notes |
 |---|---|---|---|
+| POST | `/ide/close` | `{saveAll?}` (default true) | Closes devenv the way its window close button does (WM_CLOSE to the main window), after File.SaveAll + saving the solution and each TwinCAT project. Refuses with `UNSAVED_DOCUMENTS` (listing them) if anything is still unsaved, since VS would otherwise sit on a "Save changes?" prompt - note that prompt also covers .sln/.tsproj/.tspproj/.xti files, which are not in `dte.Documents`. The response is sent before the window closes; wait for the devenv process to exit. Verified: open -> close cycle exits in ~7s with no dialog |
 | GET | `/debugger` | - | `{currentMode, lastBreakReason, currentProcessName, currentProgramName, breakpointCount, hasCurrentStackFrame}` |
 | POST | `/debugger/action` | `?action=go\|stepover\|stepinto\|stepout\|break` | Generic `EnvDTE.Debugger` control - unverified against a real halted TC PLC session |
 | GET | `/debugger/cds-commands` | - | Reflects `Beckhoff.TwinCAT.VS.CDSCmdGuids`' full field list live (no decompilation needed) - every named command the embedded CODESYS PLC editor knows, with its GUID |

@@ -80,6 +80,19 @@ namespace Nepionic_Magician.Dtos
         public string Message { get; set; }
     }
 
+    public sealed class CloseIdeRequest
+    {
+        /// <summary>Save All before closing (default true). If false and anything is unsaved, the close is refused.</summary>
+        public bool SaveAll { get; set; } = true;
+    }
+
+    public sealed class CloseIdeResponse
+    {
+        public bool Closing { get; set; }
+        public int ProcessId { get; set; }
+        public string Message { get; set; }
+    }
+
     public sealed class BuildRequest
     {
         /// <summary>"build" (default), "rebuild", or "clean".</summary>

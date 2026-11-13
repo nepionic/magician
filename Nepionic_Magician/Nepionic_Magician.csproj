@@ -72,6 +72,7 @@
     <Compile Include="Handlers\PlcHandlers.cs" />
     <Compile Include="Handlers\RuntimeHandlers.cs" />
     <Compile Include="Handlers\DebuggerHandlers.cs" />
+    <Compile Include="Handlers\IdeHandlers.cs" />
     <Compile Include="Dtos\SystemDtos.cs" />
     <Compile Include="Dtos\AdsDtos.cs" />
     <Compile Include="Dtos\PlcDtos.cs" />

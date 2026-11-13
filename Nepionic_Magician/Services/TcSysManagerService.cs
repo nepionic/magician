@@ -526,6 +526,106 @@ namespace Nepionic_Magician.Services
             }
         }
 
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        private const uint WM_CLOSE = 0x0010;
+
+        /// <summary>
+        /// Closes the IDE the same way its window close button does: WM_CLOSE posted to the main
+        /// window, so VS runs its normal shutdown (solution close, package teardown). Saves first
+        /// (File.SaveAll plus each top-level project, like SaveActiveProjectAsync); if anything is
+        /// still unsaved afterwards the close is refused, since VS would otherwise sit on a save
+        /// prompt nobody can answer. The message is posted after a short delay so this request's
+        /// response goes out first.
+        /// </summary>
+        public async Task<CloseIdeResponse> CloseIdeAsync(bool saveAll)
+        {
+            DTE2 dte = await GetDteAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            if (saveAll)
+            {
+                try
+                {
+                    dte.ExecuteCommand("File.SaveAll");
+                }
+                catch (System.Runtime.InteropServices.COMException)
+                {
+                    // File.SaveAll is unavailable when there's nothing it can act on - not an error.
+                }
+
+                await SaveActiveProjectAsync();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            }
+
+            // VS's close prompt also lists the .sln and project-level files (seen live: .sln, .tspproj,
+            // .xti), none of which are in dte.Documents - so check the solution and projects too.
+            Solution solution = dte.Solution;
+            if (saveAll && solution != null && !string.IsNullOrEmpty(SafeGet(() => solution.FullName)) && !SafeGet(() => solution.Saved))
+            {
+                try
+                {
+                    solution.SaveAs(solution.FullName);
+                }
+                catch (System.Runtime.InteropServices.COMException)
+                {
+                    // reported below as still unsaved
+                }
+            }
+
+            var unsaved = new List<string>();
+            foreach (Document document in dte.Documents)
+            {
+                if (!SafeGet(() => document.Saved))
+                {
+                    unsaved.Add(SafeGet(() => document.FullName) ?? SafeGet(() => document.Name));
+                }
+            }
+
+            if (solution != null && !string.IsNullOrEmpty(SafeGet(() => solution.FullName)) && !SafeGet(() => solution.Saved))
+            {
+                unsaved.Add(solution.FullName);
+            }
+
+            Projects projects = solution?.Projects;
+            if (projects != null)
+            {
+                for (int i = 1; i <= projects.Count; i++)
+                {
+                    Project project = projects.Item(i);
+                    if (SafeGet(() => project.Object) is ITcSysManager3 && !SafeGet(() => project.Saved))
+                    {
+                        unsaved.Add(SafeGet(() => project.UniqueName));
+                    }
+                }
+            }
+
+            if (unsaved.Count > 0)
+            {
+                throw new ApiException(
+                    "Not closing: unsaved items remain (" + string.Join(", ", unsaved) + ").",
+                    "UNSAVED_DOCUMENTS",
+                    unsaved);
+            }
+
+            IntPtr mainWindow = dte.MainWindow.HWnd;
+            int processId = System.Diagnostics.Process.GetCurrentProcess().Id;
+
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(500);
+                PostMessage(mainWindow, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+            });
+
+            return new CloseIdeResponse
+            {
+                Closing = true,
+                ProcessId = processId,
+                Message = "Saved; closing the IDE (WM_CLOSE to the main window, as the close button does)."
+            };
+        }
+
         public async Task SetTargetNetIdAsync(string amsNetId)
         {
             ITcSysManager3 sysManager = await GetSysManagerAsync();
