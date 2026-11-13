@@ -108,13 +108,30 @@ namespace Nepionic_Magician.Services
                 : PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEONLINECHANGE;
 
             var downloadEvents = new DownloadEventRecorder(item);
+            bool fellBackToDownload = false;
             try
             {
                 Login(online, transfer, "LOGIN_FAILED");
+
+                // Login() can return WITHOUT going online (verified live: FORCEONLINECHANGE after the
+                // runtime's application was restarted from its boot project - no transfer, no session,
+                // no error). For auto that means an online change wasn't possible: download instead.
+                if (!online.IsLoggedIn && mode == "auto")
+                {
+                    Login(online, PLC_LOGIN_FLAGS.PLC_LOGIN_FLAGS_FORCEDOWNLOAD, "LOGIN_FAILED");
+                    fellBackToDownload = true;
+                }
             }
             finally
             {
                 downloadEvents.Detach();
+            }
+
+            if (!online.IsLoggedIn)
+            {
+                throw mode == "onlinechange"
+                    ? new ApiException("Online change not possible: TwinCAT did not log in and transferred nothing. Use mode 'download' or 'auto'.", "ONLINE_CHANGE_NOT_POSSIBLE")
+                    : new ApiException($"TwinCAT returned from the login (mode '{mode}') without going online; nothing was transferred. Most often the PLC project doesn't compile - build it and check for errors.", "LOGIN_NOT_ESTABLISHED");
             }
 
             PlcAppInfo after = await ReadAppInfoAsync(netId, adsPort);
@@ -154,6 +171,11 @@ namespace Nepionic_Magician.Services
                     : applied == "none" ? "Logged in; nothing was transferred (the runtime already had this code)."
                     : "Logged in; could not read the application info afterwards, so what was transferred is unknown."
             };
+
+            if (fellBackToDownload)
+            {
+                response.Message += " (An online change login didn't get online, so this fell back to a download.)";
+            }
 
             if (mode == "onlinechange" && applied == "download")
             {
@@ -411,6 +433,13 @@ namespace Nepionic_Magician.Services
             ITcSmTreeItem item = await _sysManagerService.LookupPlcProjectNodeAsync(plcName);
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             ITcPlcOnline online = AsOnline(item);
+
+            // Start/Stop/Reset do nothing without a session - and ResetOrigin's completion check (being
+            // logged out afterwards) would then read as success. Refuse instead (both seen live).
+            if (!online.IsLoggedIn)
+            {
+                throw new ApiException($"PLC project '{plcName}' is not logged in; log in first (POST .../session).", "PLC_NOT_LOGGED_IN");
+            }
 
             try
             {
