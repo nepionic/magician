@@ -27,6 +27,118 @@ namespace Nepionic_Magician.Services
             _sysManagerService = sysManagerService;
         }
 
+        private const int MaxTraceEntries = 2000;
+        private readonly object _traceLock = new object();
+        private readonly List<CommandTraceEntry> _traceEntries = new List<CommandTraceEntry>();
+
+        // Must be held in a field: EnvDTE event sources are COM objects, and the event subscription
+        // silently stops firing once the RCW is garbage collected.
+        private CommandEvents _commandEvents;
+        private DTE2 _traceDte;
+
+        /// <summary>
+        /// Starts (or restarts, clearing previous entries) recording every command VS dispatches -
+        /// menu, context menu, toolbar, keyboard - via EnvDTE CommandEvents subscribed with the
+        /// empty GUID / ID 0, which means "all commands". Observation only: nothing is cancelled or
+        /// altered. Anything a TwinCAT/CODESYS menu handles internally without going through VS
+        /// command dispatch will NOT show up here.
+        /// </summary>
+        public async Task<CommandTraceResponse> StartCommandTraceAsync()
+        {
+            DTE2 dte = await _sysManagerService.GetDteAsync();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+            StopCommandTraceCore();
+            lock (_traceLock)
+            {
+                _traceEntries.Clear();
+            }
+
+            _traceDte = dte;
+            _commandEvents = dte.Events.get_CommandEvents("{00000000-0000-0000-0000-000000000000}", 0);
+            _commandEvents.BeforeExecute += OnBeforeExecute;
+            _commandEvents.AfterExecute += OnAfterExecute;
+
+            return GetCommandTrace();
+        }
+
+        public async Task<CommandTraceResponse> StopCommandTraceAsync()
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            StopCommandTraceCore();
+            return GetCommandTrace();
+        }
+
+        public CommandTraceResponse GetCommandTrace()
+        {
+            lock (_traceLock)
+            {
+                return new CommandTraceResponse
+                {
+                    Recording = _commandEvents != null,
+                    Count = _traceEntries.Count,
+                    Entries = new List<CommandTraceEntry>(_traceEntries)
+                };
+            }
+        }
+
+        private void StopCommandTraceCore()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+
+            if (_commandEvents != null)
+            {
+                _commandEvents.BeforeExecute -= OnBeforeExecute;
+                _commandEvents.AfterExecute -= OnAfterExecute;
+                _commandEvents = null;
+            }
+
+            _traceDte = null;
+        }
+
+#pragma warning disable VSTHRD010 // RecordCommand checks thread access itself before touching DTE
+        private void OnBeforeExecute(string guid, int id, object customIn, object customOut, ref bool cancelDefault)
+        {
+            RecordCommand("before", guid, id);
+        }
+
+        private void OnAfterExecute(string guid, int id, object customIn, object customOut)
+        {
+            RecordCommand("after", guid, id);
+        }
+#pragma warning restore VSTHRD010
+
+        private void RecordCommand(string phase, string guid, int id)
+        {
+            // VS raises CommandEvents on the UI thread, but don't throw from inside a COM event
+            // handler if that ever isn't so - just record the entry without resolving its name.
+            string name = null;
+            DTE2 dte = _traceDte;
+            if (dte != null && ThreadHelper.CheckAccess())
+            {
+#pragma warning disable VSTHRD010 // guarded by ThreadHelper.CheckAccess() above
+                name = SafeGet(() => dte.Commands.Item(guid, id).Name);
+#pragma warning restore VSTHRD010
+            }
+
+            lock (_traceLock)
+            {
+                if (_traceEntries.Count >= MaxTraceEntries)
+                {
+                    return;
+                }
+
+                _traceEntries.Add(new CommandTraceEntry
+                {
+                    Phase = phase,
+                    Time = DateTime.Now.ToString("HH:mm:ss.fff"),
+                    Guid = guid,
+                    Id = id,
+                    Name = string.IsNullOrEmpty(name) ? null : name
+                });
+            }
+        }
+
         /// <summary>
         /// GUIDs for Beckhoff.TwinCAT.VS.CDSCmdGuids (internal type in TwinCATPlcControlx64.dll,
         /// decompiled via ilspycmd) - the actual command identifiers the CoDeSys engine's
@@ -148,6 +260,44 @@ namespace Nepionic_Magician.Services
                 }
             }
 
+            return response;
+        }
+
+        /// <summary>
+        /// Lists every managed assembly loaded in this devenv process and the file it was loaded from -
+        /// the only reliable way to tell which of the side-by-side TwinCAT builds (e.g.
+        /// Components\Plc\Build_4026.xx) is actually in use. Process.Modules does not help here: it
+        /// omits most managed assemblies (it doesn't even list TCatSysManagerLib). filter matches the
+        /// assembly name or location, case-insensitive. Read-only.
+        /// </summary>
+        public LoadedAssemblyListResponse ListLoadedAssemblies(string filter)
+        {
+            var response = new LoadedAssemblyListResponse();
+            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                AssemblyName name = SafeGet(() => assembly.GetName());
+                bool isDynamic = assembly.IsDynamic;
+                string location = isDynamic ? null : SafeGet(() => assembly.Location);
+
+                if (!string.IsNullOrWhiteSpace(filter)
+                    && (name?.Name ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0
+                    && (location ?? "").IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+
+                response.Assemblies.Add(new LoadedAssemblyEntry
+                {
+                    Name = name?.Name,
+                    Version = name?.Version?.ToString(),
+                    Location = location,
+                    IsDynamic = isDynamic,
+                    GlobalAssemblyCache = !isDynamic && SafeGet(() => assembly.GlobalAssemblyCache)
+                });
+            }
+
+            response.Assemblies.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            response.Count = response.Assemblies.Count;
             return response;
         }
 

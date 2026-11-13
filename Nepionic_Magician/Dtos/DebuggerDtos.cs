@@ -40,6 +40,40 @@ namespace Nepionic_Magician.Dtos
         public List<CdsCommandEntry> Commands { get; set; } = new List<CdsCommandEntry>();
     }
 
+    public sealed class CommandTraceEntry
+    {
+        /// <summary>"before" or "after" (EnvDTE CommandEvents.BeforeExecute/AfterExecute).</summary>
+        public string Phase { get; set; }
+        public string Time { get; set; }
+        public string Guid { get; set; }
+        public int Id { get; set; }
+
+        /// <summary>DTE command name for Guid/Id, if VS has one registered (null otherwise).</summary>
+        public string Name { get; set; }
+    }
+
+    public sealed class CommandTraceResponse
+    {
+        public bool Recording { get; set; }
+        public int Count { get; set; }
+        public List<CommandTraceEntry> Entries { get; set; } = new List<CommandTraceEntry>();
+    }
+
+    public sealed class LoadedAssemblyEntry
+    {
+        public string Name { get; set; }
+        public string Version { get; set; }
+        public string Location { get; set; }
+        public bool IsDynamic { get; set; }
+        public bool GlobalAssemblyCache { get; set; }
+    }
+
+    public sealed class LoadedAssemblyListResponse
+    {
+        public int Count { get; set; }
+        public List<LoadedAssemblyEntry> Assemblies { get; set; } = new List<LoadedAssemblyEntry>();
+    }
+
     public sealed class DteCommandEntry
     {
         public string Name { get; set; }

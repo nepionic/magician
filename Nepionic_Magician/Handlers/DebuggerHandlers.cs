@@ -50,6 +50,29 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(result);
             });
 
+            router.Register("POST", Base + "/command-trace", async ctx =>
+            {
+                CommandTraceResponse result = await debugger.StartCommandTraceAsync();
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/command-trace", ctx =>
+            {
+                return System.Threading.Tasks.Task.FromResult(ApiResult.Ok(debugger.GetCommandTrace()));
+            });
+
+            router.Register("DELETE", Base + "/command-trace", async ctx =>
+            {
+                CommandTraceResponse result = await debugger.StopCommandTraceAsync();
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("GET", Base + "/assemblies", ctx =>
+            {
+                LoadedAssemblyListResponse result = debugger.ListLoadedAssemblies(ctx.Query("filter"));
+                return System.Threading.Tasks.Task.FromResult(ApiResult.Ok(result));
+            });
+
             router.Register("GET", Base + "/dte-commands", async ctx =>
             {
                 DteCommandListResponse result = await debugger.ListDteCommandsAsync(ctx.Query("filter"));
