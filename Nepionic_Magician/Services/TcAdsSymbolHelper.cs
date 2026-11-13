@@ -1,3 +1,4 @@
+using System;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,12 +48,39 @@ namespace Nepionic_Magician.Services
         {
             ISymbolCollection<ISymbol> symbols = await GetSymbolsOrThrowAsync(client).ConfigureAwait(false);
 
-            if (!(symbols[path] is DynamicSymbol symbol))
+            ISymbol found = null;
+            try
+            {
+                found = symbols[path];
+            }
+            catch (Exception)
+            {
+                // the indexer throws for an unknown instance path - reported below
+            }
+
+            if (!(found is DynamicSymbol symbol))
             {
                 throw new ApiException($"Symbol not found: {path}", "SYMBOL_NOT_FOUND");
             }
 
             return symbol;
+        }
+
+        /// <summary>PLC attributes on a symbol as "name" or "name=value" (e.g. "monitoring=call").</summary>
+        public static System.Collections.Generic.List<string> DescribeAttributes(ISymbol symbol)
+        {
+            var result = new System.Collections.Generic.List<string>();
+            if (symbol?.Attributes == null)
+            {
+                return result;
+            }
+
+            foreach (ITypeAttribute attribute in symbol.Attributes)
+            {
+                result.Add(string.IsNullOrEmpty(attribute.Value) ? attribute.Name : attribute.Name + "=" + attribute.Value);
+            }
+
+            return result;
         }
 
         /// <summary>Converts a TwinCAT-style wildcard (MAIN.*) into a case-insensitive regex.</summary>

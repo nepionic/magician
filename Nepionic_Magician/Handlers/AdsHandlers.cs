@@ -34,6 +34,18 @@ namespace Nepionic_Magician.Handlers
                 return ApiResult.Ok(result);
             });
 
+            router.Register("GET", Base + "/rpc", async ctx =>
+            {
+                RpcMethodListResponse result = await ads.ListRpcMethodsAsync(ctx.Query("path"));
+                return ApiResult.Ok(result);
+            });
+
+            router.Register("POST", Base + "/rpc", async ctx =>
+            {
+                RpcInvokeResponse result = await ads.InvokeRpcAsync(ctx.ReadBody<RpcInvokeRequest>());
+                return ApiResult.Ok(result);
+            });
+
             router.Register("GET", Base + "/variables", async ctx =>
             {
                 string path = ctx.Query("path");

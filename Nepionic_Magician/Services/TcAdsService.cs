@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -144,7 +145,8 @@ namespace Nepionic_Magician.Services
                         Path = symbol.InstancePath,
                         Type = symbol.TypeName,
                         Size = (int)symbol.Size,
-                        Comment = symbol.Comment
+                        Comment = symbol.Comment,
+                        Attributes = TcAdsSymbolHelper.DescribeAttributes(symbol)
                     });
                 }
 
@@ -190,6 +192,13 @@ namespace Nepionic_Magician.Services
             try
             {
                 DynamicSymbol symbol = await TcAdsSymbolHelper.FindSymbolAsync(client, request.Path);
+                if (await IsPropertySymbolAsync(client, request.Path))
+                {
+                    throw new ApiException(
+                        $"'{request.Path}' is a property: TwinCAT ignores ADS writes to it (the setter is not called), and its __set accessor isn't RPC-callable either. Expose a {{attribute 'TcRpcEnable'}} method that sets it and call that via POST /ads/rpc.",
+                        "PROPERTY_WRITE_NOT_SUPPORTED");
+                }
+
                 object value = ConvertJsonValue(request.Value);
                 await symbol.WriteValueAsync(value, CancellationToken.None);
 
@@ -208,6 +217,274 @@ namespace Nepionic_Magician.Services
             {
                 throw new ApiException("Failed to write variable: " + ex.Message, "ADS_WRITE_FAILED");
             }
+        }
+
+        /// <summary>
+        /// Whether path X.Y is a property: TwinCAT lists a property's accessors on the parent instance
+        /// as RPC methods __getY / __setY (seen even without TcRpcEnable). The symbol's own attributes
+        /// don't help - 'monitoring' isn't exported in the symbol info (verified live).
+        /// </summary>
+        private static async Task<bool> IsPropertySymbolAsync(AdsClient client, string path)
+        {
+            int dot = path.LastIndexOf('.');
+            if (dot <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                DynamicSymbol parent = await TcAdsSymbolHelper.FindSymbolAsync(client, path.Substring(0, dot));
+                if (!(parent is IRpcCallableInstance callable))
+                {
+                    return false;
+                }
+
+                string leaf = path.Substring(dot + 1);
+                foreach (IRpcMethod method in callable.RpcMethods)
+                {
+                    if (string.Equals(method.Name, "__get" + leaf, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(method.Name, "__set" + leaf, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch (ApiException)
+            {
+                // parent not found - not a property we can identify
+            }
+
+            return false;
+        }
+
+        // --- RPC: methods marked {attribute 'TcRpcEnable'} on an FB/program instance ---
+
+        private async Task<KeyValuePair<DynamicSymbol, IRpcCallableInstance>> FindRpcInstanceAsync(AdsClient client, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                throw new ApiException("'path' (instance path, e.g. MAIN.fbInstance) is required.", "PATH_REQUIRED");
+            }
+
+            DynamicSymbol symbol = await TcAdsSymbolHelper.FindSymbolAsync(client, path);
+            if (!(symbol is IRpcCallableInstance callable))
+            {
+                throw new ApiException($"'{path}' ({symbol.TypeName}) has no callable methods.", "RPC_NOT_SUPPORTED");
+            }
+
+            return new KeyValuePair<DynamicSymbol, IRpcCallableInstance>(symbol, callable);
+        }
+
+        private static RpcMethodInfo DescribeRpcMethod(IRpcMethod method)
+        {
+            var info = new RpcMethodInfo { Name = method.Name, ReturnType = method.ReturnType, IsVoid = method.IsVoid() };
+            foreach (IRpcMethodParameter parameter in method.Parameters)
+            {
+                info.Parameters.Add(new RpcParameterInfo
+                {
+                    Name = parameter.Name,
+                    Type = parameter.TypeName,
+                    Direction = parameter.IsInput() && parameter.IsOutput() ? "inout" : parameter.IsOutput() ? "out" : "in"
+                });
+            }
+
+            return info;
+        }
+
+        /// <summary>
+        /// Lists the RPC-callable methods of an instance. Only methods with the PLC attribute
+        /// {attribute 'TcRpcEnable'} are exposed over ADS.
+        /// </summary>
+        public async Task<RpcMethodListResponse> ListRpcMethodsAsync(string path)
+        {
+            AdsClient client = EnsureConnected();
+            KeyValuePair<DynamicSymbol, IRpcCallableInstance> instance = await FindRpcInstanceAsync(client, path);
+
+            var response = new RpcMethodListResponse { Path = path };
+            foreach (IRpcMethod method in instance.Value.RpcMethods)
+            {
+                response.Methods.Add(DescribeRpcMethod(method));
+            }
+
+            return response;
+        }
+
+        /// <summary>
+        /// Calls an RPC method (AdsClient symbol-based RPC). Each input argument is converted to the
+        /// parameter's declared IEC type first - the marshaller needs the exact .NET type (an INT
+        /// argument must be a short, not the int JSON produces). VAR_OUTPUT values come back by name.
+        /// </summary>
+        public async Task<RpcInvokeResponse> InvokeRpcAsync(RpcInvokeRequest request)
+        {
+            AdsClient client = EnsureConnected();
+            KeyValuePair<DynamicSymbol, IRpcCallableInstance> instance = await FindRpcInstanceAsync(client, request.Path);
+
+            IRpcMethod method = null;
+            var available = new List<string>();
+            foreach (IRpcMethod candidate in instance.Value.RpcMethods)
+            {
+                available.Add(candidate.Name);
+                if (string.Equals(candidate.Name, request.Method, StringComparison.OrdinalIgnoreCase))
+                {
+                    method = candidate;
+                }
+            }
+
+            // TwinCAT lists a property's accessors as RPC methods (__get<Prop> / __set<Prop>), but calling
+            // them fails with ADS 1808 even with TcRpcEnable on the property and on its accessors, after a
+            // full download (verified live). The getter IS reachable: an ADS read of <path>.<Prop> runs it
+            // when the property has {attribute 'monitoring' := 'call'}.
+            if (method != null && method.Name.StartsWith("__get", StringComparison.OrdinalIgnoreCase) && method.Name.Length > 5)
+            {
+                string propertyPath = request.Path + "." + method.Name.Substring(5);
+                ReadVariableResponse read = await ReadVariableAsync(propertyPath);
+                return new RpcInvokeResponse
+                {
+                    Path = request.Path,
+                    Method = method.Name,
+                    Signature = DescribeRpcMethod(method),
+                    ReturnValue = read.Value,
+                    Via = "symbolRead:" + propertyPath
+                };
+            }
+
+            if (method != null && method.Name.StartsWith("__set", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ApiException(
+                    $"Property setter {request.Path}.{method.Name} can't be called over ADS (TwinCAT rejects the RPC call, and ADS writes to the property are ignored). Expose a {{attribute 'TcRpcEnable'}} method that sets it and call that instead.",
+                    "PROPERTY_SETTER_NOT_CALLABLE");
+            }
+
+            if (method == null)
+            {
+                throw new ApiException(
+                    $"No RPC method '{request.Method}' on '{request.Path}'. Callable: {(available.Count == 0 ? "(none - mark methods with {attribute 'TcRpcEnable'})" : string.Join(", ", available))}.",
+                    "RPC_METHOD_NOT_FOUND");
+            }
+
+            var inputs = new List<IRpcMethodParameter>();
+            foreach (IRpcMethodParameter parameter in method.InParameters)
+            {
+                inputs.Add(parameter);
+            }
+
+            object[] args = BuildRpcArguments(inputs, request.Args);
+
+            object returnValue;
+            object[] outValues;
+            try
+            {
+                returnValue = instance.Value.InvokeRpcMethod(method.Name, args, out outValues);
+            }
+            catch (Exception ex)
+            {
+                throw new ApiException($"RPC call {request.Path}.{method.Name} failed: {ex.Message}", "RPC_CALL_FAILED");
+            }
+
+            var response = new RpcInvokeResponse
+            {
+                Path = request.Path,
+                Method = method.Name,
+                Signature = DescribeRpcMethod(method),
+                ReturnValue = method.IsVoid() ? null : returnValue
+            };
+
+            int index = 0;
+            foreach (IRpcMethodParameter parameter in method.OutParameters)
+            {
+                response.Outputs[parameter.Name] = outValues != null && index < outValues.Length ? outValues[index] : null;
+                index++;
+            }
+
+            return response;
+        }
+
+        private static object[] BuildRpcArguments(List<IRpcMethodParameter> inputs, object rawArgs)
+        {
+            var values = new object[inputs.Count];
+            JsonElement args = rawArgs is JsonElement el ? el : default;
+            bool byName = rawArgs is JsonElement && args.ValueKind == JsonValueKind.Object;
+            bool byPosition = rawArgs is JsonElement && args.ValueKind == JsonValueKind.Array;
+
+            for (int i = 0; i < inputs.Count; i++)
+            {
+                IRpcMethodParameter parameter = inputs[i];
+                JsonElement value = default;
+                bool found = false;
+
+                if (byName)
+                {
+                    foreach (JsonProperty property in args.EnumerateObject())
+                    {
+                        if (string.Equals(property.Name, parameter.Name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            value = property.Value;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                else if (byPosition && i < args.GetArrayLength())
+                {
+                    value = args[i];
+                    found = true;
+                }
+
+                if (!found)
+                {
+                    throw new ApiException($"Missing argument '{parameter.Name}' ({parameter.TypeName}).", "RPC_ARGUMENT_MISSING");
+                }
+
+                values[i] = ConvertToIecType(parameter, value);
+            }
+
+            return values;
+        }
+
+        private static object ConvertToIecType(IRpcMethodParameter parameter, JsonElement value)
+        {
+            string type = (parameter.TypeName ?? "").Trim().ToUpperInvariant();
+            try
+            {
+                if (type.StartsWith("STRING") || type.StartsWith("WSTRING"))
+                {
+                    return value.ValueKind == JsonValueKind.String ? value.GetString() : value.GetRawText();
+                }
+
+                if (type == "BOOL")
+                {
+                    return value.ValueKind == JsonValueKind.String ? bool.Parse(value.GetString()) : value.GetBoolean();
+                }
+
+                double number = value.ValueKind == JsonValueKind.String
+                    ? double.Parse(value.GetString(), System.Globalization.CultureInfo.InvariantCulture)
+                    : value.GetDouble();
+
+                switch (type)
+                {
+                    case "SINT": return checked((sbyte)number);
+                    case "USINT":
+                    case "BYTE": return checked((byte)number);
+                    case "INT": return checked((short)number);
+                    case "UINT":
+                    case "WORD": return checked((ushort)number);
+                    case "DINT": return checked((int)number);
+                    case "UDINT":
+                    case "DWORD": return checked((uint)number);
+                    case "LINT": return checked((long)number);
+                    case "ULINT":
+                    case "LWORD": return checked((ulong)number);
+                    case "REAL": return (float)number;
+                    case "LREAL": return number;
+                }
+            }
+            catch (Exception ex) when (!(ex is ApiException))
+            {
+                throw new ApiException($"Argument '{parameter.Name}' is not a valid {parameter.TypeName}: {ex.Message}", "RPC_ARGUMENT_INVALID");
+            }
+
+            throw new ApiException($"Argument '{parameter.Name}': type {parameter.TypeName} isn't supported for RPC calls yet (primitive types and STRING only).", "RPC_ARGUMENT_TYPE_UNSUPPORTED");
         }
 
         private static object ConvertJsonValue(object value)
