@@ -41,6 +41,9 @@ namespace Nepionic_Magician.Dtos
     {
         public string Path { get; set; }
         public List<string> Updated { get; set; } = new List<string>();
+
+        /// <summary>True once the edit was verified in the item's file on disk; null if the file couldn't be determined.</summary>
+        public bool? SavedToDisk { get; set; }
     }
 
     // --- Methods (TREEITEMTYPE_PLCMETHOD, subtype 609) - children of a FunctionBlock POU ---
@@ -109,6 +112,9 @@ namespace Nepionic_Magician.Dtos
     {
         public string Path { get; set; }
         public List<string> Updated { get; set; } = new List<string>();
+
+        /// <summary>True once the edit was verified in the item's file on disk; null if the file couldn't be determined.</summary>
+        public bool? SavedToDisk { get; set; }
     }
 
     public sealed class CreateGvlRequest
@@ -143,6 +149,9 @@ namespace Nepionic_Magician.Dtos
     {
         public string Path { get; set; }
         public bool Updated { get; set; }
+
+        /// <summary>True once the edit was verified in the item's file on disk; null if the file couldn't be determined.</summary>
+        public bool? SavedToDisk { get; set; }
     }
 
     public sealed class CreateDutRequest
@@ -184,6 +193,9 @@ namespace Nepionic_Magician.Dtos
     {
         public string Path { get; set; }
         public bool Updated { get; set; }
+
+        /// <summary>True once the edit was verified in the item's file on disk; null if the file couldn't be determined.</summary>
+        public bool? SavedToDisk { get; set; }
     }
 
     // --- Folders (TREEITEMTYPE_PLCFOLDER, subtype 601) ---
@@ -239,6 +251,9 @@ namespace Nepionic_Magician.Dtos
     {
         public string Path { get; set; }
         public bool Updated { get; set; }
+
+        /// <summary>True once the edit was verified in the item's file on disk; null if the file couldn't be determined.</summary>
+        public bool? SavedToDisk { get; set; }
     }
 
     // --- Task program linking (TREEITEMTYPE_PLCPROGREF, subtype 650) - links an existing Program

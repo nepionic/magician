@@ -332,12 +332,13 @@ namespace Nepionic_Magician.Services
                 updated.Add("Implementation");
             }
 
+            bool? saved = null;
             if (updated.Count > 0)
             {
-                await _sysManagerService.SaveActiveProjectAsync();
+                saved = await SaveAndVerifyAsync(item, new[] { request.Declaration, request.Implementation });
             }
 
-            return new SetPouCodeResponse { Path = SafePathName(item), Updated = updated };
+            return new SetPouCodeResponse { Path = SafePathName(item), Updated = updated, SavedToDisk = saved };
         }
 
         // --- Methods (TREEITEMTYPE_PLCMETHOD, subtype 609) - children of a FunctionBlock POU.
@@ -561,9 +562,94 @@ namespace Nepionic_Magician.Services
             ApplySection(item, topSection, "", updated);
             ApplyChildSections(item, topSection.Children, "", updated);
 
-            await _sysManagerService.SaveActiveProjectAsync();
+            var texts = new List<string>();
+            CollectSectionTexts(topSection, texts);
+            bool? saved = await SaveAndVerifyAsync(item, texts);
 
-            return new SetPouSourceResponse { Path = SafePathName(item), Updated = updated };
+            return new SetPouSourceResponse { Path = SafePathName(item), Updated = updated, SavedToDisk = saved };
+        }
+
+        private static void CollectSectionTexts(ParsedPouSection section, List<string> texts)
+        {
+            texts.Add(section.Declaration);
+            texts.Add(section.Implementation);
+            foreach (ParsedPouSection child in section.Children)
+            {
+                CollectSectionTexts(child, texts);
+            }
+        }
+
+        /// <summary>
+        /// Saves after a DeclarationText/ImplementationText edit and VERIFIES the result reached the
+        /// item's file. Found live: TwinCAT commits an automation-interface edit slightly AFTER the
+        /// setter returns, so a Project.Save() straight afterwards writes the state from BEFORE the edit
+        /// (each save wrote the previous edit's content; the first edit after creating a property was
+        /// never written at all), and File.SaveAll doesn't write PLC objects. So: give the UI thread a
+        /// moment, save, read the .TcPOU/.TcGVL/.TcDUT/.TcIO TwinCAT reports for the item (FullPath in
+        /// its ProduceXml), and repeat with a growing delay until every text just set is in it.
+        /// Returns null if the file path can't be determined (unverified); throws NOT_SAVED_TO_DISK
+        /// if the file never shows the edit.
+        /// </summary>
+        private async Task<bool?> SaveAndVerifyAsync(ITcSmTreeItem item, IEnumerable<string> texts)
+        {
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            string file = GetItemFilePath(item);
+            List<string> expected = texts
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Select(t => t.Replace("\r\n", "\n").Trim())
+                .ToList();
+
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                await Task.Delay(attempt == 0 ? 100 : 250 * attempt);
+                await _sysManagerService.SaveActiveProjectAsync();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+
+                if (file == null)
+                {
+                    return null;
+                }
+
+                if (FileContainsAll(file, expected))
+                {
+                    return true;
+                }
+            }
+
+            throw new ApiException(
+                $"The edit is in the IDE but was not written to {file} after repeated saves - save the project in the IDE and check the file.",
+                "NOT_SAVED_TO_DISK");
+        }
+
+        private static string GetItemFilePath(ITcSmTreeItem item)
+        {
+            try
+            {
+                XElement xml = XElement.Parse(item.ProduceXml(false));
+                XElement fullPath = xml.Descendants("VSProperty")
+                    .FirstOrDefault(p => (string)p.Element("Name") == "FullPath");
+                string path = (string)fullPath?.Element("Value");
+                return !string.IsNullOrEmpty(path) && File.Exists(path) ? path : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool FileContainsAll(string file, List<string> expected)
+        {
+            string content;
+            try
+            {
+                content = File.ReadAllText(file).Replace("\r\n", "\n");
+            }
+            catch (IOException)
+            {
+                return false; // still being written - retry
+            }
+
+            return expected.All(content.Contains);
         }
 
         private static void ApplyChildSections(ITcSmTreeItem parentItem, List<ParsedPouSection> childSections, string pathPrefix, List<string> updated)
@@ -1026,12 +1112,13 @@ namespace Nepionic_Magician.Services
                 updated = true;
             }
 
+            bool? saved = null;
             if (updated)
             {
-                await _sysManagerService.SaveActiveProjectAsync();
+                saved = await SaveAndVerifyAsync(item, new[] { request.Declaration });
             }
 
-            return new SetGvlCodeResponse { Path = SafePathName(item), Updated = updated };
+            return new SetGvlCodeResponse { Path = SafePathName(item), Updated = updated, SavedToDisk = saved };
         }
 
         // --- DUT ---
@@ -1127,12 +1214,13 @@ namespace Nepionic_Magician.Services
                 updated = true;
             }
 
+            bool? saved = null;
             if (updated)
             {
-                await _sysManagerService.SaveActiveProjectAsync();
+                saved = await SaveAndVerifyAsync(item, new[] { request.Declaration });
             }
 
-            return new SetDutCodeResponse { Path = SafePathName(item), Updated = updated };
+            return new SetDutCodeResponse { Path = SafePathName(item), Updated = updated, SavedToDisk = saved };
         }
 
         // --- Folders ---
@@ -1242,12 +1330,13 @@ namespace Nepionic_Magician.Services
                 updated = true;
             }
 
+            bool? saved = null;
             if (updated)
             {
-                await _sysManagerService.SaveActiveProjectAsync();
+                saved = await SaveAndVerifyAsync(item, new[] { request.Declaration });
             }
 
-            return new SetInterfaceCodeResponse { Path = SafePathName(item), Updated = updated };
+            return new SetInterfaceCodeResponse { Path = SafePathName(item), Updated = updated, SavedToDisk = saved };
         }
 
         // --- Interface Methods/Properties (TREEITEMTYPE_PLCITFMETH=610/PLCITFPROP=612/
