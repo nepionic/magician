@@ -55,6 +55,7 @@
     <Compile Include="Http\RouteContext.cs" />
     <Compile Include="Http\IRouteHandler.cs" />
     <Compile Include="Http\JsonHelper.cs" />
+    <Compile Include="Http\ApiDocs.cs" />
     <Compile Include="Api\ApiResult.cs" />
     <Compile Include="Api\ApiError.cs" />
     <Compile Include="Api\ApiException.cs" />

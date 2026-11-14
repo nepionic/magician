@@ -18,7 +18,7 @@ namespace Nepionic_Magician.Handlers
             {
                 VersionResponse result = await sysManager.GetVersionAsync(ctx.HttpContext.Request.Url.Port);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Summary = "What is running: version, git commit the build came from, host IDE, TwinCAT PLC build.", Response = typeof(VersionResponse) });
 
             // Save All, then close the main window exactly as its close button does. The response is
             // sent before the window closes; poll the process (or the port) to know when it's gone.
@@ -27,7 +27,7 @@ namespace Nepionic_Magician.Handlers
                 CloseIdeRequest req = ctx.ReadBody<CloseIdeRequest>();
                 CloseIdeResponse result = await sysManager.CloseIdeAsync(req.SaveAll);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Summary = "Save All, then close the main window exactly as its close button does. The response is sent before the window closes; poll the process (or the port) to know when it's gone.", Request = typeof(CloseIdeRequest), Response = typeof(CloseIdeResponse) });
         }
     }
 }

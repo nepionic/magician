@@ -16,27 +16,27 @@ namespace Nepionic_Magician.Handlers
             {
                 DebuggerStatusResponse result = await debugger.GetStatusAsync();
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(DebuggerStatusResponse) });
 
             router.Register("POST", Base + "/action", async ctx =>
             {
                 string action = ctx.Query("action");
                 string result = await debugger.TryDebugActionAsync(action);
                 return ApiResult.Ok(new { action, result });
-            });
+            }, new RouteDoc { Query = new[] { "action" } });
 
             router.Register("GET", Base + "/cds-commands", async ctx =>
             {
                 CdsCommandListResponse result = await debugger.ListCdsCommandGuidsAsync();
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(CdsCommandListResponse) });
 
             router.Register("POST", Base + "/cds-command", async ctx =>
             {
                 string name = ctx.Query("name");
                 CdsCommandResponse result = await debugger.TryExecCdsCommandAsync(name);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(CdsCommandResponse), Query = new[] { "name" } });
 
             router.Register("GET", Base + "/open-document", async ctx =>
             {
@@ -48,36 +48,36 @@ namespace Nepionic_Magician.Handlers
 
                 OpenDocumentDiagnosticResponse result = await debugger.OpenDocumentDiagnosticAsync(path);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(OpenDocumentDiagnosticResponse), Query = new[] { "path" } });
 
             router.Register("POST", Base + "/command-trace", async ctx =>
             {
                 CommandTraceResponse result = await debugger.StartCommandTraceAsync();
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(CommandTraceResponse) });
 
             router.Register("GET", Base + "/command-trace", ctx =>
             {
                 return System.Threading.Tasks.Task.FromResult(ApiResult.Ok(debugger.GetCommandTrace()));
-            });
+            }, new RouteDoc { Response = typeof(CommandTraceResponse) });
 
             router.Register("DELETE", Base + "/command-trace", async ctx =>
             {
                 CommandTraceResponse result = await debugger.StopCommandTraceAsync();
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(CommandTraceResponse) });
 
             router.Register("GET", Base + "/assemblies", ctx =>
             {
                 LoadedAssemblyListResponse result = debugger.ListLoadedAssemblies(ctx.Query("filter"));
                 return System.Threading.Tasks.Task.FromResult(ApiResult.Ok(result));
-            });
+            }, new RouteDoc { Response = typeof(LoadedAssemblyListResponse), Query = new[] { "filter" } });
 
             router.Register("GET", Base + "/dte-commands", async ctx =>
             {
                 DteCommandListResponse result = await debugger.ListDteCommandsAsync(ctx.Query("filter"));
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(DteCommandListResponse), Query = new[] { "filter" } });
 
             router.Register("POST", Base + "/dte-command", async ctx =>
             {
@@ -85,13 +85,13 @@ namespace Nepionic_Magician.Handlers
                 string args = ctx.Query("args");
                 string result = await debugger.ExecuteDteCommandAsync(name, args);
                 return ApiResult.Ok(new { name, args, result });
-            });
+            }, new RouteDoc { Query = new[] { "args", "name" } });
 
             router.Register("GET", Base + "/open-document/assembly", async ctx =>
             {
                 AssemblyInfoResponse result = await debugger.GetOpenDocumentAssemblyInfoAsync();
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(AssemblyInfoResponse) });
         }
     }
 }

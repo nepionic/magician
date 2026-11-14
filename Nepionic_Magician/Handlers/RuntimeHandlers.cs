@@ -16,19 +16,19 @@ namespace Nepionic_Magician.Handlers
             {
                 RuntimeStartResponse result = await runtime.StartAsync(ctx.ReadBody<RuntimeStartRequest>());
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Request = typeof(RuntimeStartRequest), Response = typeof(RuntimeStartResponse) });
 
             router.Register("GET", Base + "/{name}", async ctx =>
             {
                 RuntimeStatusResponse result = await runtime.GetStatusAsync(ctx.RouteParams["name"]);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(RuntimeStatusResponse) });
 
             router.Register("DELETE", Base + "/{name}", async ctx =>
             {
                 RuntimeStopResponse result = await runtime.StopAsync(ctx.RouteParams["name"]);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(RuntimeStopResponse) });
         }
     }
 }

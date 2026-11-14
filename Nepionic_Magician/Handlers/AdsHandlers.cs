@@ -17,34 +17,34 @@ namespace Nepionic_Magician.Handlers
                 AdsConnectRequest req = ctx.ReadBody<AdsConnectRequest>();
                 AdsConnectResponse result = await ads.ConnectAsync(req, sysManager);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Request = typeof(AdsConnectRequest), Response = typeof(AdsConnectResponse) });
 
-            router.Register("GET", Base + "/connection", ctx => System.Threading.Tasks.Task.FromResult(ApiResult.Ok(ads.GetConnectionStatus())));
+            router.Register("GET", Base + "/connection", ctx => System.Threading.Tasks.Task.FromResult(ApiResult.Ok(ads.GetConnectionStatus())), new RouteDoc { Response = typeof(AdsConnectionStatusResponse) });
 
             router.Register("DELETE", Base + "/connection", async ctx =>
             {
                 DisconnectResponse result = await ads.DisconnectAsync();
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(DisconnectResponse) });
 
             router.Register("GET", Base + "/symbols", async ctx =>
             {
                 string filter = ctx.Query("filter");
                 SymbolListResponse result = await ads.GetSymbolsAsync(filter);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(SymbolListResponse), Query = new[] { "filter" } });
 
             router.Register("GET", Base + "/rpc", async ctx =>
             {
                 RpcMethodListResponse result = await ads.ListRpcMethodsAsync(ctx.Query("path"));
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(RpcMethodListResponse), Query = new[] { "path" } });
 
             router.Register("POST", Base + "/rpc", async ctx =>
             {
                 RpcInvokeResponse result = await ads.InvokeRpcAsync(ctx.ReadBody<RpcInvokeRequest>());
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Request = typeof(RpcInvokeRequest), Response = typeof(RpcInvokeResponse) });
 
             router.Register("GET", Base + "/variables", async ctx =>
             {
@@ -56,7 +56,7 @@ namespace Nepionic_Magician.Handlers
 
                 ReadVariableResponse result = await ads.ReadVariableAsync(path);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Response = typeof(ReadVariableResponse), Query = new[] { "path" } });
 
             router.Register("PUT", Base + "/variables", async ctx =>
             {
@@ -68,7 +68,7 @@ namespace Nepionic_Magician.Handlers
 
                 WriteVariableResponse result = await ads.WriteVariableAsync(req);
                 return ApiResult.Ok(result);
-            });
+            }, new RouteDoc { Request = typeof(WriteVariableRequest), Response = typeof(WriteVariableResponse) });
         }
     }
 }
