@@ -134,6 +134,25 @@ namespace Nepionic_Magician.Http
 
             try
             {
+                // The listener is bound to 127.0.0.1 only, so nothing off-machine can connect - but a web
+                // page in a local browser can still fire requests at http://127.0.0.1:<port>/ (it can't
+                // read the response, yet the request runs: /ide/close, activation, downloads...). Browsers
+                // mark such requests: Origin on every cross-site POST/PUT/DELETE, and Sec-Fetch-Site on
+                // every request in modern browsers ("none" = the user typed the URL). Scripts, curl,
+                // PowerShell and other local tools send neither, so refuse anything that looks browser-made.
+                string origin = ctx.Request.Headers["Origin"];
+                string fetchSite = ctx.Request.Headers["Sec-Fetch-Site"];
+                if (!string.IsNullOrEmpty(origin)
+                    || (!string.IsNullOrEmpty(fetchSite) && !string.Equals(fetchSite, "none", StringComparison.OrdinalIgnoreCase)))
+                {
+                    statusCode = 403;
+                    WriteResponse(ctx, statusCode, ApiResult.Fail(
+                        "Requests from web pages are not accepted (Origin / Sec-Fetch-Site header present).",
+                        "BROWSER_REQUEST_REJECTED"));
+                    LogRequest(method, path, statusCode);
+                    return;
+                }
+
                 MatchedRoute route = _router.Match(ctx.Request.HttpMethod, ctx.Request.Url.AbsolutePath);
                 if (route == null)
                 {
@@ -144,6 +163,21 @@ namespace Nepionic_Magician.Http
                 }
 
                 string body = await ReadBodyAsync(ctx.Request).ConfigureAwait(false);
+
+                // A body must be JSON and say so: a browser "simple" request (no CORS preflight) can only
+                // send text/plain, form-urlencoded or multipart bodies, so this closes that route too.
+                if (!string.IsNullOrWhiteSpace(body)
+                    && (ctx.Request.ContentType == null
+                        || !ctx.Request.ContentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)))
+                {
+                    statusCode = 415;
+                    WriteResponse(ctx, statusCode, ApiResult.Fail(
+                        "Request bodies must be sent with Content-Type: application/json.",
+                        "UNSUPPORTED_CONTENT_TYPE"));
+                    LogRequest(method, path, statusCode);
+                    return;
+                }
+
                 routeContext = new RouteContext(ctx, route.Params, body);
                 result = await route.Handler(routeContext).ConfigureAwait(false);
                 statusCode = result.Success ? 200 : 502;
