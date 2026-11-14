@@ -13,6 +13,13 @@ namespace Nepionic_Magician.Handlers
 
         public static void Register(Router router, TcSysManagerService sysManager)
         {
+            // What is running: version, git commit the build came from, host IDE, TwinCAT PLC build.
+            router.Register("GET", ServerOptions.ApiPrefix + "/version", async ctx =>
+            {
+                VersionResponse result = await sysManager.GetVersionAsync(ctx.HttpContext.Request.Url.Port);
+                return ApiResult.Ok(result);
+            });
+
             // Save All, then close the main window exactly as its close button does. The response is
             // sent before the window closes; poll the process (or the port) to know when it's gone.
             router.Register("POST", Base + "/close", async ctx =>

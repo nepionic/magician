@@ -137,6 +137,42 @@
     proper "BindingPaths" pkgdef entry that VS's AppDomain setup reads BEFORE package instantiation -
     the same mechanism a TwinCAT PLC component was independently observed using for its own folder.
   -->
+  <!--
+    Stamps build provenance into the assembly (read by GET /api/v1/version): git commit, branch,
+    whether the working tree had uncommitted changes, build time and configuration - as
+    [AssemblyMetadata] in a generated file under obj\, so nothing generated is committed. If git
+    isn't available the values come out empty rather than failing the build.
+  -->
+  <Target Name="NepionicBuildInfo" BeforeTargets="CoreCompile">
+    <Exec Command="git rev-parse --short=12 HEAD" WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="NmGitCommit" />
+    </Exec>
+    <Exec Command="git rev-parse --abbrev-ref HEAD" WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="NmGitBranch" />
+    </Exec>
+    <Exec Command="git status --porcelain" WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" IgnoreExitCode="true" StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="NmGitStatus" />
+    </Exec>
+    <PropertyGroup>
+      <NmGitDirty>false</NmGitDirty>
+      <NmGitDirty Condition="'$(NmGitStatus)' != ''">true</NmGitDirty>
+      <NmBuildTimeUtc>$([System.DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"))</NmBuildTimeUtc>
+      <NmBuildInfoFile>$(IntermediateOutputPath)NepionicBuildInfo.g.cs</NmBuildInfoFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <NmBuildInfoLine Include="[assembly: System.Reflection.AssemblyMetadata(&quot;GitCommit&quot;, &quot;$(NmGitCommit)&quot;)]" />
+      <NmBuildInfoLine Include="[assembly: System.Reflection.AssemblyMetadata(&quot;GitBranch&quot;, &quot;$(NmGitBranch)&quot;)]" />
+      <NmBuildInfoLine Include="[assembly: System.Reflection.AssemblyMetadata(&quot;GitDirty&quot;, &quot;$(NmGitDirty)&quot;)]" />
+      <NmBuildInfoLine Include="[assembly: System.Reflection.AssemblyMetadata(&quot;BuildTimeUtc&quot;, &quot;$(NmBuildTimeUtc)&quot;)]" />
+      <NmBuildInfoLine Include="[assembly: System.Reflection.AssemblyMetadata(&quot;BuildConfiguration&quot;, &quot;$(Configuration)&quot;)]" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(NmBuildInfoFile)" Lines="@(NmBuildInfoLine)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(NmBuildInfoFile)" />
+      <FileWrites Include="$(NmBuildInfoFile)" />
+    </ItemGroup>
+  </Target>
+
   <!-- To modify your build process, add your task inside one of the targets below and uncomment it.
        Other similar extension points exist, see Microsoft.Common.targets.
   <Target Name="BeforeBuild">

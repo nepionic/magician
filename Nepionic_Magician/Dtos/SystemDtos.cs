@@ -97,6 +97,36 @@ namespace Nepionic_Magician.Dtos
         public string Message { get; set; }
     }
 
+    public sealed class VersionResponse
+    {
+        public string Name { get; set; }
+
+        /// <summary>VSIX manifest version (source.extension.vsixmanifest Identity Version).</summary>
+        public string ExtensionVersion { get; set; }
+        public string AssemblyVersion { get; set; }
+
+        /// <summary>Git commit the build was made from (12 chars), its branch, and whether the working tree had uncommitted changes at build time.</summary>
+        public string GitCommit { get; set; }
+        public string GitBranch { get; set; }
+        public bool? GitDirty { get; set; }
+        public string BuildTimeUtc { get; set; }
+        public string BuildConfiguration { get; set; }
+        public string AssemblyPath { get; set; }
+
+        /// <summary>The IDE hosting the extension: "TcXaeShell" or "devenv" (Visual Studio).</summary>
+        public string HostProcess { get; set; }
+        public string HostPath { get; set; }
+        public string HostVersion { get; set; }
+
+        /// <summary>True when running in Visual Studio's Experimental instance (devenv /rootsuffix Exp).</summary>
+        public bool ExperimentalInstance { get; set; }
+
+        /// <summary>TwinCAT PLC build loaded in this process (e.g. "Build_4026.25"), once a TwinCAT solution has loaded it.</summary>
+        public string TwinCatPlcBuild { get; set; }
+        public int Port { get; set; }
+        public string ApiPrefix { get; set; }
+    }
+
     public sealed class CloseIdeRequest
     {
         /// <summary>Save All before closing (default true). If false and anything is unsaved, the close is refused.</summary>

@@ -626,6 +626,102 @@ namespace Nepionic_Magician.Services
             };
         }
 
+        /// <summary>
+        /// What is running: build provenance stamped in by the NepionicBuildInfo MSBuild target (git
+        /// commit/branch/dirty, build time, configuration), the VSIX version, and the host IDE.
+        /// </summary>
+        public async Task<VersionResponse> GetVersionAsync(int port)
+        {
+            System.Reflection.Assembly assembly = typeof(TcSysManagerService).Assembly;
+            var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (System.Reflection.AssemblyMetadataAttribute attribute in assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false))
+            {
+                metadata[attribute.Key] = attribute.Value;
+            }
+
+            string Meta(string key) => metadata.TryGetValue(key, out string value) && !string.IsNullOrWhiteSpace(value) ? value : null;
+
+            var process = System.Diagnostics.Process.GetCurrentProcess();
+            string commandLine = Environment.CommandLine ?? "";
+
+            string plcBuild = null;
+            foreach (System.Reflection.Assembly loaded in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (string.Equals(loaded.GetName().Name, "TwinCATPlcControlx64", StringComparison.OrdinalIgnoreCase))
+                {
+                    var match = System.Text.RegularExpressions.Regex.Match(SafeGet(() => loaded.Location) ?? "", @"\\Components\\Plc\\(Build_[^\\]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    plcBuild = match.Success ? match.Groups[1].Value : null;
+                    break;
+                }
+            }
+
+            string hostVersion = null;
+            try
+            {
+                DTE2 dte = await GetDteAsync();
+                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+                hostVersion = SafeGet(() => dte.Version);
+            }
+            catch (ApiException)
+            {
+                // no DTE yet - leave the host version empty
+            }
+
+            bool? dirty = null;
+            if (bool.TryParse(Meta("GitDirty"), out bool parsedDirty))
+            {
+                dirty = parsedDirty;
+            }
+
+            return new VersionResponse
+            {
+                Name = "Nepionic_Magician",
+                ExtensionVersion = ReadVsixVersion(assembly),
+                AssemblyVersion = assembly.GetName().Version?.ToString(),
+                GitCommit = Meta("GitCommit"),
+                GitBranch = Meta("GitBranch"),
+                GitDirty = dirty,
+                BuildTimeUtc = Meta("BuildTimeUtc"),
+                BuildConfiguration = Meta("BuildConfiguration"),
+                AssemblyPath = SafeGet(() => assembly.Location),
+                HostProcess = process.ProcessName,
+                HostPath = SafeGet(() => process.MainModule?.FileName),
+                HostVersion = hostVersion,
+                ExperimentalInstance = commandLine.IndexOf("/rootsuffix", StringComparison.OrdinalIgnoreCase) >= 0,
+                TwinCatPlcBuild = plcBuild,
+                Port = port,
+                ApiPrefix = Options.ServerOptions.ApiPrefix
+            };
+        }
+
+        /// <summary>The Identity Version from the extension.vsixmanifest deployed next to the assembly.</summary>
+        private static string ReadVsixVersion(System.Reflection.Assembly assembly)
+        {
+            try
+            {
+                string manifest = Path.Combine(Path.GetDirectoryName(assembly.Location), "extension.vsixmanifest");
+                if (!File.Exists(manifest))
+                {
+                    return null;
+                }
+
+                System.Xml.Linq.XDocument doc = System.Xml.Linq.XDocument.Load(manifest);
+                foreach (System.Xml.Linq.XElement element in doc.Descendants())
+                {
+                    if (element.Name.LocalName == "Identity")
+                    {
+                        return (string)element.Attribute("Version");
+                    }
+                }
+            }
+            catch
+            {
+                // unreadable manifest - report no version rather than fail
+            }
+
+            return null;
+        }
+
         public async Task SetTargetNetIdAsync(string amsNetId)
         {
             ITcSysManager3 sysManager = await GetSysManagerAsync();
