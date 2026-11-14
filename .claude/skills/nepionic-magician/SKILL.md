@@ -1,11 +1,61 @@
 ---
 name: Nepionic-Magician-RestApi
-description: Drive TwinCAT 3 XAE end-to-end via the Nepionic_Magician REST API (localhost, /api/v1, auto-incrementing port from 0x4B1D/19229) instead of the PowerShell TCAI module - launch devenv /rootsuffix Exp, create a solution/PLC project/POU/GVL/DUT from scratch, provision and start a usermode runtime, activate/build/login/run, and read/write PLC variables over ADS. Use this when automating TwinCAT PLC project creation and testing programmatically rather than interactively.
+description: Drive TwinCAT 3 XAE end-to-end via the Nepionic_Magician REST API (localhost, /api/v1, port 19229-19249 - ALWAYS scan for running instances first, and let the user pick if there is more than one) instead of the PowerShell TCAI module - launch devenv /rootsuffix Exp, create a solution/PLC project/POU/GVL/DUT from scratch, provision and start a usermode runtime, activate/build/login/run, and read/write PLC variables over ADS. Use this when automating TwinCAT PLC project creation and testing programmatically rather than interactively.
 ---
 
 # Nepionic Magician REST API Skill
 
 A Visual Studio extension (VSIX) that runs inside TwinCAT XAE and exposes a loopback-only REST API over the TwinCAT Automation Interface (TCAI) + ADS. Unlike the `twincat-automation` PowerShell module (external COM/ROT connection, known-buggy), this runs in-process inside devenv.exe and has been independently verified against real hardware, TCAI call by TCAI call.
+
+## Step 0 - Find the Magician instance (ALWAYS do this first, never assume a port)
+
+Magician runs inside **TcXaeShell** or **Visual Studio** (normal or Experimental instance), on the first free port from **19229** upward (up to **19249**). Several can run at once - e.g. TcXaeShell on 19229 and a VS Experimental instance on 19230 - each with a different solution and target. **Do not hardcode 19229 and do not ask the user for a port: scan.**
+
+```powershell
+# Ports actually listening on 127.0.0.1 in 19229-19249, then probe each with GET /version (only Magician answers it).
+# (Get-NetTCPConnection first: a refused loopback connect costs ~1s each on Windows; this makes the scan <1s.)
+$listening = Get-NetTCPConnection -State Listen -LocalAddress 127.0.0.1 -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalPort -ge 19229 -and $_.LocalPort -le 19249 } |
+    Select-Object -ExpandProperty LocalPort -Unique | Sort-Object
+$found = foreach ($port in $listening) {
+    try {
+        $v = (Invoke-RestMethod "http://127.0.0.1:$port/api/v1/version" -TimeoutSec 2).data
+        if ($v.name -ne 'Nepionic_Magician') { continue }
+        $s = try { (Invoke-RestMethod "http://127.0.0.1:$port/api/v1/solution" -TimeoutSec 3).data } catch { $null }
+        [pscustomobject]@{
+            Port     = $port
+            Host     = if ($v.experimentalInstance) { "$($v.hostProcess) (Experimental)" } else { $v.hostProcess }
+            Solution = if ($s.solutionLoaded) { Split-Path $s.solutionPath -Leaf } else { '(no solution)' }
+            Target   = $s.amsNetId
+            Build    = "$($v.gitCommit)$(if ($v.gitDirty) { '+dirty' })"
+        }
+    } catch { }   # not Magician, or a build older than /version
+}
+$found | Format-Table -AutoSize
+```
+
+Example output with two instances (verified 2026-11-14):
+
+```
+ Port Host                  Solution             Target           Build
+ ---- ----                  --------             ------           -----
+19229 TcXaeShell            AdsClient_Tester.sln 199.4.42.250.1.1 e5182f24dcc4
+19230 devenv (Experimental) (no solution)                         e5182f24dcc4
+```
+
+Then:
+
+- **None found** - say so and stop; don't guess. Magician isn't running (or is a build without `/version`): see Setup below to build/deploy and launch TcXaeShell or VS.
+- **Exactly one** - use it, and tell the user which one in one line (port, host, solution).
+- **More than one** - **ask the user with a select list** (the `AskUserQuestion` tool): one option per instance, label like `19229 - TcXaeShell - AdsClient_Tester.sln`, description with target AmsNetId and build commit. Don't pick one yourself - they usually differ in solution and target, and the wrong one means building/downloading/activating against the wrong system.
+
+Set the base URL from the chosen port and use it everywhere (all examples below use `$base`):
+
+```powershell
+$base = "http://127.0.0.1:$chosenPort/api/v1"
+```
+
+If a call later fails to connect, re-run the scan - the IDE may have been closed or restarted on a different port.
 
 ## Setup
 
@@ -23,18 +73,14 @@ Then launch VS with (or without, to create a project from scratch) a target solu
 & "C:\Program Files\Microsoft Visual Studio\2022\Common7\IDE\devenv.exe" /rootsuffix Exp [<path-to-.sln>]
 ```
 
-Poll until the REST server responds (port may be incremented past 19229 if another Exp instance is already running one):
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:19229/api/v1/solution -TimeoutSec 2
-```
+Then run the Step 0 scan until the new instance shows up (it takes the first free port from 19229, so it is not necessarily 19229 when another instance is already running).
 
 All requests use the envelope `{"success":true,"data":{...}}` or `{"success":false,"error":{"message":"...","code":"..."}}`.
 
 ## Full Lifecycle (from nothing to a running, interrogable PLC)
 
 ```powershell
-$base = "http://127.0.0.1:19229/api/v1"
+# $base comes from Step 0, e.g. "http://127.0.0.1:19229/api/v1"
 
 # 1. Create a brand-new solution + TwinCAT XAE project + PLC project
 Invoke-RestMethod "$base/solution" -Method Post -ContentType 'application/json' -Body (@{
